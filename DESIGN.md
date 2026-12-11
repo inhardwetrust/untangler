@@ -111,6 +111,22 @@ Two parts, a splitter:
     current one checked). Several segments: Properties. The same menu has
     "Clear net": every line of the segment's net back to KiCad's straight
     connection (no points, no layers), one undo step.
+  - **Schematic swaps.** Shift+click picks segments as a pair (two at most:
+    the oldest goes; a plain click before counts as the first; Shift+click
+    on a picked one takes it away). A right click on the pair offers, per
+    part both lines end on, "Swap at U6: B8 <-> D7" (no layer items there).
+    A swap is local first: the session keeps it (`[[swaps]]`), the drawn
+    board is KiCad's with the swaps applied, the swapped pads get an orange
+    ring, each line keeps its points and layers (o -> p becomes o -> q),
+    one undo step. The toolbar's "Apply swaps to KiCad (N)" writes them:
+    the schematic's labels on the two pins are exchanged (file; refused
+    while the schematic is open in KiCad; flat schematics only), and the
+    copper hanging on the pads (dogbone, stub: up to another pad) gets the
+    new net: in the open board through the API (one commit; then F8 for the
+    pads), or in the .kicad_pcb file with the pads. Backups
+    (*.bak_untangler_<time>), a journal (untangler/swaps_applied.txt); the
+    swaps then leave the session. Code: model/swaps.py, kicad/schematic.py,
+    kicad/pcb_swap.py.
   - **Properties** (top of the left column): the selection's properties.
     Segments: Net, Layer (choice), Length. Points: Net, Kind
     (point / via / pad / pad via), X, Y (editable unless an end), Layers

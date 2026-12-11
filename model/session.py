@@ -28,6 +28,10 @@
 #   virtual = false                    # true: exists only in the untangler
 #   color = [120, 120, 220]            # virtual layers only: their color
 #
+#   [[swaps]]                          # local schematic swaps, in order, not yet in KiCad
+#   a = "U6.B8"                        # the nets of pads a and b exchanged
+#   b = "U6.D7"
+#
 #   [[paths]]                          # the points a connection line passes through
 #   a = "U1.E2"                        # from pad a ...
 #   b = "U6.D7"                        # ... to pad b
@@ -102,6 +106,7 @@ class Session:
     hidden_classes: list = field(default_factory=list)
     layers: list = field(default_factory=list)           # SandboxItem: the Work layers, in order
     layers_set: bool = False                             # False: not chosen yet (the window puts copper in)
+    swaps: list = field(default_factory=list)            # [(pad a, pad b)], in order (see model/swaps.py)
     paths: dict = field(default_factory=dict)            # path_key(a, b) -> (a, [(x, y), ...], [layer per segment])
     path: str = ""
     error: str = ""
@@ -303,6 +308,7 @@ class Session:
                 if virtual and color is None:
                     color = VIRTUAL_COLORS[0]
                 s.layers.append(SandboxItem(str(it["name"]), bool(it.get("visible", True)), "", virtual, color))
+            s.swaps = [(str(it["a"]), str(it["b"])) for it in d.get("swaps", [])]
             for it in d.get("paths", []):
                 s.set_path(str(it["a"]), str(it["b"]), [(float(x), float(y)) for x, y in it.get("points", [])],
                            [str(x) for x in it.get("layers", [])])
@@ -326,6 +332,8 @@ class Session:
         for it in self.layers:
             out += ["[[layers]]", f"name = {q(it.ref)}", f"visible = {b(it.visible)}", f"virtual = {b(it.virtual)}"] + \
                    ([f"color = [{', '.join(str(int(c)) for c in it.color)}]"] if it.virtual and it.color else []) + [""]
+        for a, b2 in self.swaps:
+            out += ["[[swaps]]", f"a = {q(a)}", f"b = {q(b2)}", ""]
         for key in sorted(self.paths):
             a, pts, lay = self.paths[key]
             other = key.split("|")[1] if key.split("|")[0] == a else key.split("|")[0]

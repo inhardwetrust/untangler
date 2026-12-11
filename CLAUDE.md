@@ -47,7 +47,8 @@ draft lines, dumb swaps, and pushing the result back to KiCad.
   `checks/check_ui.py` (the interface state per project, untangler/ui.json),
   `checks/check_folders.py` (Nets multi-select and subfolders),
   `checks/check_layers.py` (the Layers panel, virtual layers),
-  `checks/check_props.py` (segment layers, vias, object selection, Properties)
+  `checks/check_props.py` (segment layers, vias, object selection, Properties),
+  `checks/check_swaps.py` (pairs, local swaps, Apply to a project copy + kicad-cli DRC)
   (offscreen; with --keep it saves two screenshots).
 - `model/` plain data, no Qt, no kipy: `board.py`, `connections.py`
   (MST lines, crossings), `session.py`.

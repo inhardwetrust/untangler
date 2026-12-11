@@ -16,19 +16,24 @@
 # project opens. App settings keep only the recent projects and the window
 # for "no project".
 
+import datetime
 import json
 import os
+import shutil
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap
-from PySide6.QtWidgets import (QColorDialog, QMenu, QFileDialog, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QSplitter,
+from PySide6.QtWidgets import (QColorDialog, QMenu, QMessageBox, QFileDialog, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QSplitter,
                                QToolBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import app_settings
+from kicad import pcb_swap
 from kicad.live import LiveError, load_live, open_board_for
+from kicad.schematic import Schematic, SchematicError
 from kicad.pcbfile import load_pcb
 from model.connections import connection_lines, crossing_pairs, crossing_table
 from model.session import SandboxItem, Session
+from model.swaps import apply_swaps, final_nets, rekey_paths
 from view.sandbox_view import LINE_DEFAULT, SandboxView
 from model.board import natural_key
 from view.layers_panel import LayersPanel
@@ -71,7 +76,8 @@ class MainWindow(QMainWindow):
         self.pcb = self.project_dir = None
         self.use_live = use_live                # checks turn the live source off
         self.source = ""                        # "live" | "file" | "" (nothing read)
-        self.board = None
+        self.board = None                       # KiCad's board with the local swaps applied (what is drawn)
+        self.kicad_board = None                 # KiCad's board as read
         self.session = Session()
         self.lines, self.pairs, self.table = [], [], {"total": 0, "by_class": {}}
         self.locked = False                     # control channel: v0 never locks
@@ -92,7 +98,7 @@ class MainWindow(QMainWindow):
         self.netpick.rename_folder_requested.connect(self.rename_folder)
         self.netpick.delete_folder_requested.connect(self.delete_folder)
         self.netpick.selection_changed.connect(self.select_nets)
-        self.undo_stack, self.redo_stack = [], []           # snapshots of session.paths
+        self.undo_stack, self.redo_stack = [], []           # snapshots: (session.paths, session.swaps)
         self.classes = QListWidget()
         self.classes.itemChanged.connect(self._class_toggled)
         self.numbers = QTreeWidget()
@@ -148,6 +154,10 @@ class MainWindow(QMainWindow):
         self.act_lines.toggled.connect(self.view.set_lines_visible)
         tb.addSeparator(); tb.addAction(self.act_copper); tb.addAction(self.act_lines)
         self.source_label = QLabel()
+        tb.addSeparator()
+        self.act_apply = tb.addAction("Apply swaps to KiCad", self.apply_swaps_to_kicad)
+        self.act_apply.setToolTip("write the local swaps into the KiCad schematic (labels) and the board's copper")
+        self.act_apply.setEnabled(False)
         tb.addSeparator(); tb.addWidget(self.source_label)
 
         self.settings = app_settings.load()
@@ -209,7 +219,7 @@ class MainWindow(QMainWindow):
         if self.project:
             self.save_ui()                      # the project we leave keeps its look
         self.project, self.pcb, self.project_dir = pro, pcb, pdir
-        self.board, self.source = None, ""
+        self.board, self.kicad_board, self.source = None, None, ""
         self.session = Session.load(Session.path_for(pdir))
         self.undo_stack, self.redo_stack = [], []
         self._undo_state()
@@ -238,7 +248,8 @@ class MainWindow(QMainWindow):
             self.error = str(error)
             self.statusBar().showMessage(f"Pull failed: {error}")
             return self.error
-        self.error, self.board, self.source = "", board, source
+        self.error, self.kicad_board, self.source = "", board, source
+        self._apply_local_swaps()
         self.source_label.setText(f"  {source}: {self.pcb}")
         self._title()
         self.refresh(fit=fit)
@@ -347,7 +358,7 @@ class MainWindow(QMainWindow):
 
     def change_paths(self, edits):
         """Several lines' points / segment layers at once: one undo step. edits: [(a, b, points, layers)]."""
-        self.undo_stack.append(self.session.paths_copy())
+        self.undo_stack.append(self._snap())
         self.redo_stack.clear()
         for a, b, points, layers in edits:
             self.session.set_path(a, b, points, layers)
@@ -438,10 +449,23 @@ class MainWindow(QMainWindow):
 
     def segment_menu(self, key, s):
         """The right-click menu of one segment: its layer to choose (the current one checked).
-        Several segments get their layer in Properties."""
+        Several segments get their layer in Properties. On a picked pair: the swap."""
         k = self.view.index.get(key)
         menu = QMenu(self)
         if k is None:
+            return menu
+        pair = self.view.pair()
+        if ("seg", key, s) in pair:
+            v = self.view
+            l1, l2 = (v.lines[v.index[o[1]]] for o in pair)
+            menu.addAction(f"{l1.net} \u2194 {l2.net}").setEnabled(False)
+            choices = self.swap_choices(pair)
+            if isinstance(choices, str):
+                menu.addAction(f"no swap: {choices}").setEnabled(False)
+            else:
+                menu.addSection("Schematic swap (local)")
+                for text, p, q in choices:
+                    menu.addAction(text, lambda p=p, q=q: self.do_swap(p, q))
             return menu
         l = self.view.lines[k]
         cur = l.seg_layers()[s]
@@ -506,17 +530,156 @@ class MainWindow(QMainWindow):
         self.refresh_lines()
         self._undo_state()
 
+    def _snap(self):
+        return self.session.paths_copy(), list(self.session.swaps)
+
+    def _restore(self, snap):
+        paths, swaps = snap
+        swaps_changed = swaps != self.session.swaps
+        self.session.paths, self.session.swaps = paths, list(swaps)
+        if swaps_changed:
+            self._swaps_changed()
+        else:
+            self._paths_changed()
+
     def undo(self):
         if self.undo_stack:
-            self.redo_stack.append(self.session.paths_copy())
-            self.session.paths = self.undo_stack.pop()
-            self._paths_changed()
+            self.redo_stack.append(self._snap())
+            self._restore(self.undo_stack.pop())
 
     def redo(self):
         if self.redo_stack:
-            self.undo_stack.append(self.session.paths_copy())
-            self.session.paths = self.redo_stack.pop()
-            self._paths_changed()
+            self.undo_stack.append(self._snap())
+            self._restore(self.redo_stack.pop())
+
+    # ---- local swaps ----
+    def _apply_local_swaps(self):
+        """The drawn board: KiCad's with the session's swaps; the swapped pads ringed."""
+        kb, swaps = self.kicad_board, self.session.swaps
+        self.board = apply_swaps(kb, swaps) if kb else None
+        self.view.swapped_pads = set(final_nets(kb, swaps)) if kb else set()
+        if hasattr(self, "act_apply"):
+            n = len(self.session.swaps)
+            self.act_apply.setEnabled(bool(n))
+            self.act_apply.setText(f"Apply swaps to KiCad ({n})" if n else "Apply swaps to KiCad")
+
+    def _swaps_changed(self):
+        err = self.session.save()
+        if err:
+            self.statusBar().showMessage(f"session not saved: {err}")
+        self._apply_local_swaps()
+        self.refresh()
+        self._undo_state()
+
+    def ask_yes(self, title, text):
+        """A yes / no question (checks replace this)."""
+        return QMessageBox.question(self, title, text) == QMessageBox.Yes
+
+    def tell(self, title, text):
+        QMessageBox.information(self, title, text)
+
+    def apply_swaps_to_kicad(self):
+        """Write the local swaps into KiCad: the schematic's labels (file; the schematic must be closed
+        in KiCad) and the copper hanging on the swapped pads (the open board through the API, the pads
+        then by F8; or the .kicad_pcb file, pads too). Backups first; the swaps then leave the session."""
+        swaps, kb = list(self.session.swaps), self.kicad_board
+        if not swaps or kb is None:
+            return "no swaps"
+        stem = os.path.splitext(self.project)[0]
+        sch, pcb = stem + ".kicad_sch", self.pcb
+        lock = lambda path: os.path.join(os.path.dirname(path), "~" + os.path.basename(path) + ".lck")
+        if not os.path.isfile(sch):
+            return self._fail(f"no schematic {sch}")
+        if os.path.exists(lock(sch)):
+            return self._fail("the schematic is open in KiCad: close the Schematic Editor (the board may stay open)")
+        renames = final_nets(kb, swaps)
+        lines = [f"{p} \u2194 {q}" for p, q in swaps]
+        live = open_board_for(self.project_dir) if self.use_live and self.source == "live" else None
+        if not self.ask_yes("Apply swaps to KiCad",
+                            f"{len(swaps)} swap(s):\n  " + "\n  ".join(lines) +
+                            f"\n\nSchematic: {os.path.basename(sch)} (labels; a backup is made)\n" +
+                            ("Board: open in KiCad: the copper on the pads is renamed now (Ctrl+Z there undoes it);"
+                             " then press F8 (Update PCB from Schematic) for the pads."
+                             if live is not None else
+                             f"Board: {os.path.basename(pcb)} (pads and their copper; a backup is made)") +
+                            "\n\nGo on?"):
+            return "cancelled"
+        try:
+            sc = Schematic(open(sch, encoding="utf-8", newline="").read())
+            for p, q in swaps:
+                sc.swap(p, q)
+            pcb_text = None
+            if live is None:
+                if os.path.exists(lock(pcb)):
+                    return self._fail("the board file is locked by KiCad but not reachable through the API")
+                pcb_text, report = pcb_swap.apply_to_text(open(pcb, encoding="utf-8", newline="").read(), kb, renames)
+        except (SchematicError, KeyError, OSError, ValueError) as error:
+            return self._fail(f"nothing written: {error}")
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        try:
+            shutil.copy2(sch, f"{sch}.bak_untangler_{stamp}")
+            if pcb_text is not None:
+                shutil.copy2(pcb, f"{pcb}.bak_untangler_{stamp}")
+            with open(sch, "w", encoding="utf-8", newline="") as f:
+                f.write(sc.text)
+            if pcb_text is not None:
+                with open(pcb, "w", encoding="utf-8", newline="") as f:
+                    f.write(pcb_text)
+            else:
+                report = pcb_swap.apply_live(live, kb, renames, "untangler: " + ", ".join(lines))
+        except Exception as error:                      # noqa: BLE001 - shown, the backups are there
+            return self._fail(f"writing failed: {error} (backups: *.bak_untangler_{stamp})")
+        os.makedirs(os.path.join(self.project_dir, Session.DATA_DIR), exist_ok=True)
+        with open(os.path.join(self.project_dir, Session.DATA_DIR, "swaps_applied.txt"), "a", encoding="utf-8") as f:
+            f.write(f"# {stamp}  {len(swaps)} swap(s)\n" + "".join(f"{l}\n" for l in lines)
+                    + "".join(f"#   {r}\n" for r in report) + "\n")
+        self.session.swaps = []
+        self.undo_stack.clear(); self.redo_stack.clear()
+        self.session.save()
+        self.pull()
+        self._undo_state()
+        done = "\n".join(report)
+        self.tell("Swaps applied", f"{len(swaps)} swap(s) written.\n\n{done}" +
+                  ("\n\nNow in KiCad's board: F8 (Update PCB from Schematic), then Pull here." if live is not None else ""))
+        self.statusBar().showMessage(f"{len(swaps)} swap(s) applied to KiCad")
+        return ""
+
+    def _fail(self, text):
+        self.statusBar().showMessage(f"Apply swaps: {text}")
+        self.tell("Apply swaps to KiCad", text)
+        return text
+
+    def swap_choices(self, pair):
+        """[(text, p, q)] for a pair of segments: per part both lines end on, the two pads; or a reason text."""
+        v = self.view
+        l1, l2 = (v.lines[v.index[o[1]]] for o in pair)
+        if l1.net == l2.net:
+            return "both segments are of one net"
+        out = []
+        for ref in sorted({e.split(".", 1)[0] for e in (l1.a, l1.b)} & {e.split(".", 1)[0] for e in (l2.a, l2.b)}):
+            e1 = [e for e in (l1.a, l1.b) if e.split(".", 1)[0] == ref]
+            e2 = [e for e in (l2.a, l2.b) if e.split(".", 1)[0] == ref]
+            if len(e1) == 1 and len(e2) == 1 and e1[0] != e2[0]:
+                p, q = e1[0], e2[0]
+                out.append((f"Swap at {ref}: {p.split('.', 1)[1]} \u2194 {q.split('.', 1)[1]}", p, q))
+        return out or "the two lines share no part"
+
+    def do_swap(self, p, q):
+        """A local swap of pads p and q (one undo step): their nets exchanged, the lines keep their points."""
+        self.undo_stack.append(self._snap())
+        self.redo_stack.clear()
+        v = self.view
+        swap = {p: q, q: p}
+        new_objs = set()
+        for kind, key, i in v.objects:                  # the picked segments follow their lines
+            a, b = key.split("|")
+            new_objs.add((kind, "|".join(sorted((swap.get(a, a), swap.get(b, b)))), i))
+        pair = [(k, "|".join(sorted(swap.get(e, e) for e in key.split("|"))), i) for k, key, i in v._pair]
+        self.session.swaps.append((p, q))
+        self.session.paths = rekey_paths(self.session.paths, p, q)
+        v.objects, v._pair = new_objs, pair
+        self._swaps_changed()
+        self.statusBar().showMessage(f"swapped {p} \u2194 {q} (local; Apply swaps to KiCad writes it)")
 
     def _undo_state(self):
         if hasattr(self, "act_undo"):

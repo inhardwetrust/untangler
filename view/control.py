@@ -131,6 +131,7 @@ def status(window):
         "net_folders": [{"name": f.ref, "visible": f.visible} for f in s.net_folders],
         "selected": sorted(window.view.selected),
         "objects": [list(o) for o in sorted(window.view.objects)],
+        "swaps": [list(x) for x in window.session.swaps],
         "hidden_classes": s.hidden_classes, "margin": s.margin,
         "copper_shown": window.view.show_copper, "lines_shown": window.view.show_lines,
         "view_box": window.view.visible_box(), "lines": len(window.lines),

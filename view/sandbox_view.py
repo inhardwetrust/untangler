@@ -26,7 +26,11 @@
 #   moved segment. On release `path_changed(a, b, points, layers)` (the
 #   line's points and segment layers from pad a). A press without a move
 #   (< DRAG_PX) only selects;
-# - right click (no drag) on a segment picks it alone and emits
+# - Shift+click on a segment picks it as one of a pair (at most two: the
+#   oldest goes; a plain click before counts as the first); Shift+click on a
+#   picked one takes it away. A pair is what a schematic swap works on;
+# - right click (no drag) on a segment picks it alone (on one of a picked
+#   pair: the pair stays) and emits
 #   `segment_menu(key, segment index, global position)`: the window shows
 #   the Layer menu;
 # - Esc clears the selection. Hover: the pad and net go to `hovered`.
@@ -48,6 +52,7 @@ PAD_DEFAULT = (190, 160, 60)
 LINE_DEFAULT = (200, 200, 200)
 VIA_COLOR = (170, 170, 170)
 PICKED = QColor(255, 230, 0)            # a selected object
+SWAPPED = (255, 150, 0)                 # the ring of a pad whose net a local swap changed
 OUTLINE_PX = 4                          # the layer outline: this many pixels on each side of the line
 VIA_MARK_R = 0.22                       # mm, the ring of a via point
 PICK_PX = 5                             # how close (pixels) a click must be to a line or a point
@@ -122,6 +127,8 @@ class SandboxView(QGraphicsView):
         self.layer_colors = {}          # layer name -> (r, g, b): the outline of a segment on it
         self.shown_layers = None        # layers whose outlines are drawn (Work layers, eye open); None = all
         self.index = {}                 # line key -> line index
+        self.swapped_pads = set()       # pad ids ("U6.B8") whose net a local swap changed: ringed
+        self._pair = []                 # the segments picked with Shift, in order (at most 2)
         self.show_copper, self.show_lines = True, True
         self.highlight = None
         self.content_box = None
@@ -184,6 +191,12 @@ class SandboxView(QGraphicsView):
                     item = QGraphicsPathItem(pad_path(p))
                 item.setPen(Qt.NoPen); item.setBrush(brushes[col]); item.setZValue(Z_PAD)
                 sc.addItem(item)
+                if f"{f.ref}.{p.number}" in self.swapped_pads:      # a local swap: an orange ring
+                    r = max(p.sx, p.sy) / 2 + 0.08
+                    ring = QGraphicsEllipseItem(p.x - r, p.y - r, 2 * r, 2 * r)
+                    ring.setPen(self._pen(SWAPPED, 255, 2, True)); ring.setBrush(Qt.NoBrush)
+                    ring.setZValue(Z_PAD + 0.1)
+                    sc.addItem(ring)
         for f in fps:
             x0, y0, _, _ = f.bbox()
             label = QGraphicsSimpleTextItem(f.ref)
@@ -402,6 +415,11 @@ class SandboxView(QGraphicsView):
         if event.button() == Qt.LeftButton:
             pos = event.position()
             ctrl = bool(event.modifiers() & Qt.ControlModifier)
+            if event.modifiers() & Qt.ShiftModifier:
+                hit = self.line_at(pos)
+                if hit is not None:
+                    self._pick_pair(("seg", self.lines[hit[0]].key, hit[1]))
+                return
             h = self.handle_at(pos)
             hit = None if h is not None else self.line_at(pos)
             if h is not None:
@@ -432,14 +450,36 @@ class SandboxView(QGraphicsView):
         k, s = hit
         l = self.lines[k]
         obj = ("seg", l.key, s)
+        if obj in self.objects and self.pair():                 # on a picked pair: the pair stays
+            self.segment_menu.emit(l.key, s, self.viewport().mapToGlobal(pos.toPoint()))
+            return
         if self.objects != {obj}:
             self.set_selection([l.net], [obj])
             self.net_clicked.emit(l.net)
             self.selection_changed.emit()
         self.segment_menu.emit(l.key, s, self.viewport().mapToGlobal(pos.toPoint()))
 
+    def _pick_pair(self, obj):
+        """Shift+click on a segment: one of a pair (at most two; the oldest goes)."""
+        pair = [o for o in self._pair if o in self.objects and o[0] == "seg"]
+        if obj in pair:
+            pair.remove(obj)
+        else:
+            pair = (pair + [obj])[-2:]
+        self._pair = pair
+        self.set_selection({self.lines[self.index[o[1]]].net for o in pair}, pair)
+        self.selection_changed.emit()
+
+    def pair(self):
+        """The two picked segments, in order, when the selection is exactly that; else []."""
+        objs = sorted(self.objects)
+        if len(objs) != 2 or any(o[0] != "seg" for o in objs):
+            return []
+        return [o for o in self._pair if o in self.objects] if set(self._pair) == self.objects else objs
+
     def _pick(self, obj, ctrl):
         """A click: obj (or None) selected; with Ctrl added / taken away."""
+        self._pair = [obj] if obj is not None and obj[0] == "seg" and not ctrl else []
         if obj is None:
             if not ctrl and (self.selected or self.objects):
                 self.set_selection([], [])
