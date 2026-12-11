@@ -30,6 +30,7 @@ for name in ("p1", "p2"):
         shutil.copy(SRC + ext, os.path.join(tmp, name, "b" + ext))
     projects.append(os.path.join(tmp, name, "b.kicad_pro"))
 fails = []
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def check(cond, text):

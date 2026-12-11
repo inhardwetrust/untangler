@@ -37,6 +37,7 @@ for ext in (".kicad_pcb", ".kicad_pro"):
     shutil.copy(os.path.splitext(src)[0] + ext, os.path.join(tmp, stem + ext))
 project = os.path.join(tmp, stem + ".kicad_pro")
 fails = []
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def check(cond, text):

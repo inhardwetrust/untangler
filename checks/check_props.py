@@ -26,6 +26,7 @@ SRC = board_stem()
 for ext in (".kicad_pcb", ".kicad_pro"):
     shutil.copy(SRC + ext, os.path.join(tmp, "b" + ext))
 fails = []
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def check(cond, text):
@@ -94,6 +95,8 @@ def mouse(kind, x, y, mods=Qt.NoModifier):
 mouse(QEvent.MouseButtonPress, mx, my); mouse(QEvent.MouseButtonRelease, mx, my)
 check(v.objects == {("seg", k8, 0)} and v.selected == {"/DDR3_DQ8"}, f"click on the line: the segment picked {v.objects}")
 check(P.summary.text() == "1 segment" and P.widgets["layer"].currentText() == "(none)", "Properties: one segment, no layer")
+ends = P.widgets["ends"].text()
+check(ends.startswith("U1.E2 (") and "\u2192 U6.D7 (" in ends and "DQ" in ends, f"From / to with the pin names: {ends}")
 check([P.widgets["layer"].itemText(i) for i in range(P.widgets["layer"].count())][:5] ==
       ["(none)", "F.Cu", "In1.Cu", "In2.Cu", "B.Cu"], "Layer choices: (none) + Work layers")
 

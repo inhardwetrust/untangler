@@ -8,6 +8,7 @@ from model.board import Board, Footprint, NetClass, Pad          # noqa: E402
 from model.connections import connection_lines, crossing_pairs, crossing_table   # noqa: E402
 
 fails = []
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def check(cond, text):

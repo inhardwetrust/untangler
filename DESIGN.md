@@ -133,7 +133,10 @@ Two parts, a splitter:
     swaps then leave the session. Code: model/swaps.py, kicad/schematic.py,
     kicad/pcb_swap.py.
   - **Properties** (top of the left column): the selection's properties.
-    Segments: Net, Layer (choice), Length. Points: Net, Kind
+    Segments: Net, From / to (the line's pads with their symbol pin names:
+    "U1.E2 (PS_DDR_DQ8_502) -> U6.D7 (DQ8)"; the names come from the
+    .kicad_pcb's pinfunction, KiCad 10's API, or the file when KiCad 9's
+    API has none), Layer (choice), Length. Points: Net, Kind
     (point / via / pad / pad via), X, Y (editable unless an end), Layers
     around it. Nets only: Net, Class, Points. Different values show
     `<mixed>`; a new value goes to every selected object, one undo step.

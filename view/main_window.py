@@ -37,7 +37,7 @@ from model.swaps import apply_swaps, final_nets, rekey_paths
 from view.sandbox_view import LINE_DEFAULT, SandboxView
 from model.board import natural_key
 from view.layers_panel import LayersPanel
-from view.properties import Field, PropertiesPanel
+from view.properties import MIXED as MIXED_NETS, Field, PropertiesPanel
 from view.scope_tree import swatch_icon, Entry, FolderPicker
 
 MAX_RECENT = 10
@@ -251,6 +251,8 @@ class MainWindow(QMainWindow):
             self.error = str(error)
             self.statusBar().showMessage(f"Pull failed: {error}")
             return self.error
+        if source == "live" and not any(p.function for f in board.footprints.values() for p in f.pads):
+            self._pin_names_from_file(board)            # KiCad 9's API has no pin names: the file has them
         self.error, self.kicad_board, self.source = "", board, source
         self._apply_local_swaps()
         self.source_label.setText(f"  {source}: {self.pcb}")
@@ -400,6 +402,8 @@ class MainWindow(QMainWindow):
             self.props.show_fields(
                 f"{len(nets)} net{'s' if len(nets) > 1 else ''}",
                 [Field("net", "Net", values=nets),
+                 Field("ends", "From / to", values=["\n".join(self.line_ends(l) for l in lines)] if len(nets) == 1
+                       else [MIXED_NETS]),
                  Field("class", "Class", values=[self.board.netclass_of(n) if self.board else "" for n in nets]),
                  Field("points", "Points", values=[sum(len(l.mid) for l in lines)] if len(nets) > 1 else
                        [sum(len(l.mid) for l in lines)])])
@@ -419,6 +423,7 @@ class MainWindow(QMainWindow):
             self.props.show_fields(
                 f"{len(objs)} segment{'s' if len(objs) > 1 else ''}",
                 [Field("net", "Net", values=[l.net for _, l, _ in objs]),
+                 Field("ends", "From / to", values=[self.line_ends(l) for _, l, _ in objs]),
                  Field("layer", "Layer", "choice", layers, self.layer_choices(layers)),
                  Field("length", "Length, mm", "float", lengths, editable=False)])
             return
@@ -438,6 +443,7 @@ class MainWindow(QMainWindow):
         self.props.show_fields(
             f"{len(objs)} point{'s' if len(objs) > 1 else ''}",
             [Field("net", "Net", values=[l.net for _, l, _ in objs]),
+             Field("ends", "From / to", values=[self.line_ends(l) for _, l, _ in objs]),
              Field("kind", "Kind", values=kinds_pt),
              Field("x", "X, mm", "float", xs, editable=free),
              Field("y", "Y, mm", "float", ys, editable=free),
@@ -557,7 +563,27 @@ class MainWindow(QMainWindow):
             self.undo_stack.append(self._snap())
             self._restore(self.redo_stack.pop())
 
-    # ---- local swaps ----
+    def _pin_names_from_file(self, board):
+        try:
+            names = {f"{r}.{p.number}": p.function for r, f in load_pcb(self.pcb, self.project).footprints.items()
+                     for p in f.pads}
+        except (OSError, ValueError):
+            return
+        for ref, f in board.footprints.items():
+            for p in f.pads:
+                p.function = names.get(f"{ref}.{p.number}", "")
+
+    def pad_text(self, pid):
+        """ "U6.D7 (DQ8)": the pad and its symbol pin's name."""
+        ref, num = pid.split(".", 1)
+        fp = self.board.footprints.get(ref) if self.board else None
+        name = next((p.function for p in fp.pads if p.number == num), "") if fp else ""
+        return f"{pid} ({name})" if name and name != num else pid
+
+    def line_ends(self, l):
+        return f"{self.pad_text(l.a)} \u2192 {self.pad_text(l.b)}"
+
+        # ---- local swaps ----
     def _apply_local_swaps(self):
         """The drawn board: KiCad's with the session's swaps; the swapped pads ringed."""
         kb, swaps = self.kicad_board, self.session.swaps

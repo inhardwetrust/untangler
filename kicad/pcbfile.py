@@ -153,7 +153,8 @@ def load_pcb(path, pro_path=None):
             sx, sy = (float(size[1]), float(size[2])) if size else (0.0, 0.0)
             fp.pads.append(Pad(ref, pn[1], fx + px * c + py * s, fy - px * s + py * c, sx, sy, pa,
                                pn[3] if len(pn) > 3 and isinstance(pn[3], str) else "rect",
-                               _copper(_layers(pn), copper_layers), _net_name(pn, numbered)))
+                               _copper(_layers(pn), copper_layers), _net_name(pn, numbered),
+                               str(_kid(pn, "pinfunction")[1]) if _kid(pn, "pinfunction") else ""))
         if ref:
             board.footprints[ref] = fp
     for sn in _kids(root, "segment"):

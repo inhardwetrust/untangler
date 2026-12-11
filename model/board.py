@@ -21,6 +21,7 @@ class Pad:
     shape: str              # circle | rect | oval | roundrect | trapezoid | custom | ...
     layers: tuple           # copper layer names, e.g. ("F.Cu",) or ("F.Cu", "B.Cu", ...)
     net: str
+    function: str = ""      # the symbol pin's name ("PS_DDR_DQ8_502", "DQ14"); "" if unknown
 
 
 @dataclass

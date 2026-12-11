@@ -52,6 +52,14 @@ def open_board_for(project_dir):
         return None
 
 
+def _pin_name(pad):
+    """The symbol pin's name (KiCad 10 gives it; KiCad 9 not: "")."""
+    try:
+        return pad.symbol_pin.name or ""
+    except Exception:                       # noqa: BLE001 - an older KiCad has no such field
+        return ""
+
+
 def load_live(board=None):
     b = board or connect()
     try:
@@ -74,7 +82,8 @@ def load_live(board=None):
                 sx, sy = (_mm(cl.size.x), _mm(cl.size.y)) if cl else (0.0, 0.0)
                 layers = tuple(n for n in (L(i) for i in ps.layers) if n.endswith(".Cu"))
                 fp.pads.append(Pad(ref, p.number, _mm(p.position.x), _mm(p.position.y), sx, sy,
-                                   ps.angle.degrees, SHAPES.get(cl.shape if cl else 0, "rect"), layers, p.net.name))
+                                   ps.angle.degrees, SHAPES.get(cl.shape if cl else 0, "rect"), layers, p.net.name,
+                                   _pin_name(p)))
             out.footprints[ref] = fp
         for t in b.get_tracks():
             net, w, lay = t.net.name, _mm(t.width), L(t.layer)

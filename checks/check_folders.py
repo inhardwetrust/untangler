@@ -23,6 +23,7 @@ SRC = board_stem()
 for ext in (".kicad_pcb", ".kicad_pro"):
     shutil.copy(SRC + ext, os.path.join(tmp, "b" + ext))
 fails = []
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def check(cond, text):
