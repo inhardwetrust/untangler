@@ -115,6 +115,9 @@ Two parts, a splitter:
     the oldest goes; a plain click before counts as the first; Shift+click
     on a picked one takes it away). A right click on the pair offers, per
     part both lines end on, "Swap at U6: B8 <-> D7" (no layer items there).
+    When both lines run between the same two parts there is also "Full
+    swap": both ends at once (the two nets change places) and both nets
+    reset (straight, no points, no layers), one undo step.
     A swap is local first: the session keeps it (`[[swaps]]`), the drawn
     board is KiCad's with the swaps applied, the swapped pads get an orange
     ring, each line keeps its points and layers (o -> p becomes o -> q),

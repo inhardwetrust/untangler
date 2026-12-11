@@ -466,6 +466,11 @@ class MainWindow(QMainWindow):
                 menu.addSection("Schematic swap (local)")
                 for text, p, q in choices:
                     menu.addAction(text, lambda p=p, q=q: self.do_swap(p, q))
+                if len(choices) == 2:                       # both lines run between the same two parts
+                    both = [(p, q) for _, p, q in choices]
+                    full = menu.addAction("Full swap: both ends, the nets reset",
+                                          lambda both=both: self.do_full_swap(both))
+                    full.setToolTip("the two nets change places at both parts; their points and layers go")
             return menu
         l = self.view.lines[k]
         cur = l.seg_layers()[s]
@@ -663,6 +668,29 @@ class MainWindow(QMainWindow):
                 p, q = e1[0], e2[0]
                 out.append((f"Swap at {ref}: {p.split('.', 1)[1]} \u2194 {q.split('.', 1)[1]}", p, q))
         return out or "the two lines share no part"
+
+    def do_full_swap(self, swaps):
+        """Both ends of two lines swapped (the nets change places) and both nets reset:
+        their lines straight, no points, no layers. One undo step."""
+        v = self.view
+        nets = {v.lines[v.index[o[1]]].net for o in v.pair()}
+        self.undo_stack.append(self._snap())
+        self.redo_stack.clear()
+        for p, q in swaps:
+            self.session.swaps.append((p, q))
+            self.session.paths = rekey_paths(self.session.paths, p, q)
+        pads = {e for pq in swaps for e in pq}
+        for key in [k for k in self.session.paths if set(k.split("|")) & pads]:
+            del self.session.paths[key]                 # the lines of the two nets: straight again
+        self._apply_local_swaps()
+        for l in self.lines:                            # and any other line of the two nets
+            if l.net in nets:
+                self.session.paths.pop(l.key, None)
+        keep = [o for o in v._pair]
+        v.objects, v._pair = {(k, key, 0) for k, key, _ in keep}, [(k, key, 0) for k, key, _ in keep]
+        self._swaps_changed()
+        self.statusBar().showMessage("full swap: " + ", ".join(f"{p} \u2194 {q}" for p, q in swaps)
+                                     + " (local; the two nets reset)")
 
     def do_swap(self, p, q):
         """A local swap of pads p and q (one undo step): their nets exchanged, the lines keep their points."""
