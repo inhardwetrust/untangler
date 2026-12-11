@@ -158,6 +158,9 @@ class MainWindow(QMainWindow):
         self.act_apply = tb.addAction("Apply swaps to KiCad", self.apply_swaps_to_kicad)
         self.act_apply.setToolTip("write the local swaps into the KiCad schematic (labels) and the board's copper")
         self.act_apply.setEnabled(False)
+        self.act_discard = tb.addAction("Discard swaps", self.discard_swaps)
+        self.act_discard.setToolTip("back to KiCad's nets: every local swap undone (Ctrl+Z brings them back)")
+        self.act_discard.setEnabled(False)
         tb.addSeparator(); tb.addWidget(self.source_label)
 
         self.settings = app_settings.load()
@@ -566,6 +569,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "act_apply"):
             n = len(self.session.swaps)
             self.act_apply.setEnabled(bool(n))
+            self.act_discard.setEnabled(bool(n))
             self.act_apply.setText(f"Apply swaps to KiCad ({n})" if n else "Apply swaps to KiCad")
 
     def _swaps_changed(self):
@@ -668,6 +672,21 @@ class MainWindow(QMainWindow):
                 p, q = e1[0], e2[0]
                 out.append((f"Swap at {ref}: {p.split('.', 1)[1]} \u2194 {q.split('.', 1)[1]}", p, q))
         return out or "the two lines share no part"
+
+    def discard_swaps(self):
+        """Every local swap gone (one undo step): KiCad's nets again; the lines take their points back
+        to the pads they had before the swaps."""
+        swaps = list(self.session.swaps)
+        if not swaps:
+            return
+        self.undo_stack.append(self._snap())
+        self.redo_stack.clear()
+        for p, q in reversed(swaps):
+            self.session.paths = rekey_paths(self.session.paths, p, q)
+        self.session.swaps = []
+        self.view.set_selection(self.view.selected, [])
+        self._swaps_changed()
+        self.statusBar().showMessage(f"{len(swaps)} local swap(s) discarded: KiCad's nets again")
 
     def do_full_swap(self, swaps):
         """Both ends of two lines swapped (the nets change places) and both nets reset:

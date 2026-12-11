@@ -134,6 +134,18 @@ r3 = next(l for l in w.lines if l.net == l3.net)
 check(len(w.session.swaps) == 1 and {r3.a, r3.b} == {l3.a, l3.b} and len(r3.mid) == 1, "undo: back, with its point")
 v.set_selection([], [])
 
+# discard: KiCad's nets, the lines back with their points; undo brings the swaps back
+check(w.act_discard.isEnabled(), "Discard swaps enabled")
+before = list(w.session.swaps)
+w.act_discard.trigger(); app.processEvents()
+d1 = next(l for l in w.lines if l.net == l1.net)
+check(w.session.swaps == [] and not w.view.swapped_pads and not w.act_discard.isEnabled() and not w.act_apply.isEnabled(),
+      "discarded: no swaps, no rings, buttons off")
+check({d1.a, d1.b} == {l1.a, l1.b} and len(d1.mid) == 1 and d1.seg_layers() == ["F.Cu", "B.Cu"],
+      "the swapped line back to its KiCad pad, with its point and layers")
+w.undo(); app.processEvents()
+check(w.session.swaps == before, "undo: the swaps back")
+
 # Apply: refused while the schematic is open in KiCad
 lock = os.path.join(tmp, "~b.kicad_sch.lck")
 open(lock, "w").write("x")

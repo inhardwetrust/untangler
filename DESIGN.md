@@ -118,6 +118,8 @@ Two parts, a splitter:
     When both lines run between the same two parts there is also "Full
     swap": both ends at once (the two nets change places) and both nets
     reset (straight, no points, no layers), one undo step.
+    "Discard swaps" (toolbar) drops every local swap: KiCad's nets again,
+    the lines take their points back to their pads; one undo step.
     A swap is local first: the session keeps it (`[[swaps]]`), the drawn
     board is KiCad's with the swaps applied, the swapped pads get an orange
     ring, each line keeps its points and layers (o -> p becomes o -> q),
