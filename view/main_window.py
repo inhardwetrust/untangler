@@ -152,7 +152,10 @@ class MainWindow(QMainWindow):
         self.act_copper.toggled.connect(self.view.set_copper_visible)
         self.act_lines = QAction("Lines", self, checkable=True, checked=True)
         self.act_lines.toggled.connect(self.view.set_lines_visible)
-        tb.addSeparator(); tb.addAction(self.act_copper); tb.addAction(self.act_lines)
+        self.act_pad_text = QAction("Pad text", self, checkable=True, checked=True)
+        self.act_pad_text.setToolTip("pad numbers and nets, as in KiCad (shown once the pads are big enough on screen)")
+        self.act_pad_text.toggled.connect(self.view.set_pad_text_visible)
+        tb.addSeparator(); tb.addAction(self.act_copper); tb.addAction(self.act_lines); tb.addAction(self.act_pad_text)
         self.pad_mode = QComboBox()
         self.pad_mode.addItem("Pads: net colors", "net")
         self.pad_mode.addItem("Pads: copper colors", "copper")
@@ -1092,6 +1095,7 @@ class MainWindow(QMainWindow):
                 "layers_panel_open": self.layers.is_open,
                 "filters": {"scope": self.scope.filter.text(), "nets": self.netpick.filter.text()},
                 "copper": self.act_copper.isChecked(), "lines": self.act_lines.isChecked(),
+                "pad_text": self.act_pad_text.isChecked(),
                 "pad_colors": self.pad_mode.currentData(),
                 "view_box": self.view.visible_box() if self.board else None,
                 "selected": sorted(self.view.selected)}
@@ -1138,7 +1142,7 @@ class MainWindow(QMainWindow):
                 picker.filter.setText(filters[key])
         if d.get("pad_colors") in ("net", "copper"):
             self.pad_mode.setCurrentIndex(self.pad_mode.findData(d["pad_colors"]))
-        for act, key in ((self.act_copper, "copper"), (self.act_lines, "lines")):
+        for act, key in ((self.act_copper, "copper"), (self.act_lines, "lines"), (self.act_pad_text, "pad_text")):
             if isinstance(d.get(key), bool):
                 act.setChecked(d[key])
         sel = d.get("selected")

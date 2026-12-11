@@ -53,6 +53,19 @@ w.splitter.setSizes([400, 900]); w.left.setSizes([200, 330, 120, 170]); app.proc
 want_split, want_left = w.splitter.sizes(), w.left.sizes()
 w.scope.others.setExpanded(False); w.netpick.sandbox.setExpanded(False)
 w.scope.filter.setText("U"); w.netpick.filter.setText("DQ")
+# pad text: numbers and nets by zoom; the switch
+v_ = w.view
+v_.fit(); app.processEvents()
+far = sum(t.isVisible() for t, _, _ in v_.pad_texts)
+b8 = next(p for p in w.board.footprints["U6"].pads if p.number == "B8")
+v_.zoom_box(b8.x - 1.5, b8.y - 1.5, b8.x + 1.5, b8.y + 1.5); app.processEvents()
+near = [t for t, _, _ in v_.pad_texts if t.isVisible()]
+texts = {t.text() for t in near}
+check(v_.pad_texts and far < len(v_.pad_texts) // 4 and "B8" in texts and "DDR3_DQ14" in texts,
+      f"pad text: {far} shown far, near B8 and DDR3_DQ14 among {len(near)}")
+check(not any(t.text().startswith("unconnected-") for t, _, _ in v_.pad_texts), "no text for unconnected pads")
+w.act_pad_text.setChecked(False); app.processEvents()
+check(not any(t.isVisible() for t, _, _ in v_.pad_texts), "Pad text off: all hidden")
 w.act_copper.setChecked(False)
 w.pad_mode.setCurrentIndex(w.pad_mode.findData("copper")); app.processEvents()
 from view.sandbox_view import THROUGH_PAD   # noqa: E402
@@ -80,6 +93,7 @@ check(not w.netpick.sandbox.isExpanded() and w.netpick.others.isExpanded(), "Net
 check(w.scope.filter.text() == "U" and w.netpick.filter.text() == "DQ", "filters")
 check(not w.act_copper.isChecked() and w.act_lines.isChecked() and not w.view.show_copper, "toggles")
 check(w.pad_mode.currentData() == "copper" and w.view.pad_colors == "copper", "pad colors mode kept")
+check(not w.act_pad_text.isChecked() and not any(t.isVisible() for t, _, _ in w.view.pad_texts), "Pad text off kept")
 check(w.view.selected == {"/DDR3_DQ8"}, f"selected net {w.view.selected!r}")
 check(close_box(w.view.visible_box(), want_box), f"camera {w.view.visible_box()} ~ {want_box}")
 

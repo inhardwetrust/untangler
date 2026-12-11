@@ -43,7 +43,7 @@
 import math
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QTransform
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsLineItem, QGraphicsPathItem, QGraphicsRectItem,
                                QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView)
 
@@ -66,6 +66,10 @@ HANDLE_PX = 4                           # half size of a point's square
 DRAG_PX = 3                             # a segment drag starts after this many pixels
 
 Z_COPPER_B, Z_COPPER_F, Z_VIA, Z_PAD, Z_LINE, Z_SELECTED, Z_HIGHLIGHT, Z_HANDLE, Z_LABEL = 1, 2, 3, 4, 5, 6, 7, 8, 9
+Z_PAD_TEXT = Z_PAD + 0.5                # pad number / net: over the pad, under the lines
+PAD_TEXT_PX = 6                         # a pad's number / net shows once its letters are this tall on screen
+_TEXT_FONT = QFont("Segoe UI")
+_TEXT_FONT.setPixelSize(100)            # drawn big, scaled down into the pad (crisp at any zoom)
 
 
 def _qc(rgb, alpha=255):
@@ -151,6 +155,8 @@ class SandboxView(QGraphicsView):
         self.swapped_pads = set()       # pad ids ("U6.B8") whose net a local swap changed: ringed
         self.pad_colors = "net"         # "net": the netclass colors; "copper": the pad's copper layer color
         self.picked_pad = ""            # a KiCad pad picked by a click ("U6.B8"), shown in Properties
+        self.pad_texts = []             # (text item, "number" | "net", its letters' height in mm)
+        self.show_pad_text = True
         self._pad_mark = None
         self._pair = []                 # the segments picked with Shift, in order (at most 2)
         self.show_copper, self.show_lines = True, True
@@ -175,7 +181,7 @@ class SandboxView(QGraphicsView):
         sc = self.scene()
         sc.clear()
         keep_pad = self.picked_pad
-        self.board, self.pads = board, []
+        self.board, self.pads, self.pad_texts = board, [], []
         self.copper_items, self.line_items, self.handles, self.highlight = [], [], [], None
         fps = [board.footprints[r] for r in refs if r in board.footprints]
         box = union_box((f.bbox() for f in fps), margin)
@@ -224,6 +230,7 @@ class SandboxView(QGraphicsView):
                         item.setZValue(Z_PAD)
                         sc.addItem(item)
                     self._swap_ring(f, p)
+                    self._pad_text(p, (60, 60, 60))
                     continue
                 col = self.pad_color(p, board)
                 if col not in brushes:
@@ -236,6 +243,7 @@ class SandboxView(QGraphicsView):
                 item.setPen(Qt.NoPen); item.setBrush(brushes[col]); item.setZValue(Z_PAD)
                 sc.addItem(item)
                 self._swap_ring(f, p)
+                self._pad_text(p, col)
         for f in fps:
             x0, y0, _, _ = f.bbox()
             label = QGraphicsSimpleTextItem(f.ref)
@@ -247,8 +255,42 @@ class SandboxView(QGraphicsView):
         r = QRectF(box[0], box[1], box[2] - box[0], box[3] - box[1])
         sc.setSceneRect(r.adjusted(-300, -300, 300, 300))     # room to pan
         self._pad_mark = None                   # cleared with the scene
+        self.update_pad_text()
         self.pick_pad(keep_pad)
         self.set_lines(lines)
+
+    def _pad_text(self, p, rgb):
+        """KiCad-like pad text: the number, and under it the net (its last part), fitted into the pad.
+        Shown by zoom: see update_pad_text."""
+        box = pad_path(p).boundingRect()
+        w, h = box.width(), box.height()
+        light = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2] > 150
+        color = QColor(20, 20, 20) if light else QColor(255, 255, 255)
+        net = p.net.rsplit("/", 1)[-1] if p.net and not p.net.startswith("unconnected-") else ""
+        rows = [(p.number, 0.42, "number")] + ([(net, 0.26, "net")] if net else [])
+        if len(rows) == 1:
+            rows = [(p.number, 0.5, "number")]
+        cy = box.center().y() - (h * 0.12 if net else 0)
+        for text, frac, kind in rows:
+            t = QGraphicsSimpleTextItem(text)
+            t.setFont(_TEXT_FONT); t.setBrush(color); t.setZValue(Z_PAD_TEXT)
+            br = t.boundingRect()
+            sc = min(h * frac / br.height(), w * 0.86 / br.width())
+            t.setScale(sc)
+            y = cy - br.height() * sc / 2 if kind == "number" else box.center().y() + h * 0.08
+            t.setPos(box.center().x() - br.width() * sc / 2, y)
+            self.scene().addItem(t)
+            self.pad_texts.append((t, kind, br.height() * sc * 0.7))      # ~ the letters' height, mm
+
+    def update_pad_text(self):
+        """Pad numbers / nets on or off by the pads' size on screen (and the toolbar's switch)."""
+        s = self.transform().m11()
+        for t, kind, tall in self.pad_texts:
+            t.setVisible(self.show_pad_text and tall * s >= PAD_TEXT_PX)
+
+    def set_pad_text_visible(self, on):
+        self.show_pad_text = bool(on)
+        self.update_pad_text()
 
     def _swap_ring(self, f, p):
         if f"{f.ref}.{p.number}" in self.swapped_pads:      # a local swap: an orange ring
@@ -478,9 +520,11 @@ class SandboxView(QGraphicsView):
             return
         x0, y0, x1, y1 = self.content_box
         self.fitInView(QRectF(x0, y0, x1 - x0, y1 - y0).adjusted(-1, -1, 1, 1), Qt.KeepAspectRatio)
+        self.update_pad_text()
 
     def zoom_box(self, x0, y0, x1, y1):
         self.fitInView(QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)), Qt.KeepAspectRatio)
+        self.update_pad_text()
 
     def visible_box(self):
         r = self.mapToScene(self.viewport().rect()).boundingRect()
@@ -496,6 +540,7 @@ class SandboxView(QGraphicsView):
         s = self.transform().m11()
         if 0.5 < s * f < 5000:
             self.scale(f, f)
+            self.update_pad_text()
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_F, Qt.Key_Home):
