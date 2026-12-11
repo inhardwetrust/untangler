@@ -99,6 +99,7 @@ def pad_path(p):
 
 
 SUPPRESSED = (140, 140, 140)            # a suppressed KiCad via: grey, see-through
+NC_OPACITY = 0.3                        # a pad connected to nothing in KiCad
 
 
 def via_key(v):
@@ -168,6 +169,7 @@ class SandboxView(QGraphicsView):
         self.pad_colors = "net"         # "net": the netclass colors; "copper": the pad's copper layer color
         self.picked_pad = ""            # a KiCad pad picked by a click ("U6.B8"), shown in Properties
         self.via_items = {}             # via key -> (Via, its items)
+        self.nc_pads = []               # pads connected to nothing in KiCad: drawn see-through
         self.suppressed_vias = set()    # via keys drawn grey and see-through (see via_key)
         self.pad_texts = []             # (text item, "number" | "net", its letters' height in mm)
         self.show_pad_text = True
@@ -195,7 +197,7 @@ class SandboxView(QGraphicsView):
         sc = self.scene()
         sc.clear()
         keep_pad = self.picked_pad
-        self.board, self.pads, self.pad_texts = board, [], []
+        self.board, self.pads, self.pad_texts, self.nc_pads = board, [], [], []
         self.copper_items, self.line_items, self.handles, self.highlight = [], [], [], None
         fps = [board.footprints[r] for r in refs if r in board.footprints]
         box = union_box((f.bbox() for f in fps), margin)
@@ -237,9 +239,16 @@ class SandboxView(QGraphicsView):
             self.via_items[via_key(v)] = (v, items)
             self._style_via(via_key(v))
         brushes = {}
+        uses = {}                               # net -> pads on the whole board
+        for bf in board.footprints.values():
+            for bp in bf.pads:
+                if bp.net:
+                    uses[bp.net] = uses.get(bp.net, 0) + 1
         for f in fps:
             for p in f.pads:
                 self.pads.append(p)
+                if not p.net or p.net.startswith("unconnected-") or uses.get(p.net, 0) < 2:
+                    self.nc_pads.append(p)
                 if self.pad_colors == "copper" and len(p.layers) > 1:     # on several layers: slices
                     shape = pad_path(p)
                     r = max(p.sx, p.sy)
@@ -263,6 +272,7 @@ class SandboxView(QGraphicsView):
                 sc.addItem(item)
                 self._swap_ring(f, p)
                 self._pad_text(p, col)
+        self._dim_nc_pads()
         for f in fps:
             x0, y0, _, _ = f.bbox()
             label = QGraphicsSimpleTextItem(f.ref)
@@ -335,6 +345,15 @@ class SandboxView(QGraphicsView):
             if d <= v.d / 2 and d < bd and items and items[0].isVisible():
                 best, bd = v, d
         return best
+
+    def _dim_nc_pads(self):
+        """Pads connected to nothing in KiCad (no net, "unconnected-...", or the only pad of their net):
+        their drawing (pad, text, ring: the items between Z_PAD and Z_PAD_TEXT over it) see-through."""
+        sc = self.scene()
+        for p in self.nc_pads:
+            for it in sc.items(pad_path(p).boundingRect()):
+                if Z_PAD <= it.zValue() <= Z_PAD_TEXT:
+                    it.setOpacity(NC_OPACITY)
 
     def _swap_ring(self, f, p):
         if f"{f.ref}.{p.number}" in self.swapped_pads:      # a local swap: an orange ring

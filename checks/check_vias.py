@@ -82,6 +82,18 @@ w.suppress_vias(keys, True); app.processEvents()
 w.suppress_vias(list(w.session.suppressed_vias), False); app.processEvents()
 check(not w.session.suppressed_vias, "Unsuppress all")
 
+# pads connected to nothing in KiCad: see-through; a connected one: not
+from view.sandbox_view import NC_OPACITY, Z_PAD, Z_PAD_TEXT, pad_path    # noqa: E402
+def pad_opacity(p):
+    its = [it for it in v.scene().items(pad_path(p).boundingRect()) if Z_PAD <= it.zValue() <= Z_PAD_TEXT]
+    return min(it.opacity() for it in its), len(its)
+u6 = {p.number: p for p in w.board.footprints["U6"].pads}
+nc = [p for p in w.board.footprints["U6"].pads if p.net.startswith("unconnected-") or not p.net]
+check(nc and v.nc_pads and all(pad_opacity(p)[0] == NC_OPACITY for p in nc), f"{len(nc)} NC pads of U6 see-through")
+check(pad_opacity(u6["B8"])[0] == 1.0, "a connected pad (B8) not")
+w.refresh(); app.processEvents()
+check(all(pad_opacity(p)[0] == NC_OPACITY for p in nc), "still after a redraw")
+
 w.close()
 shutil.rmtree(tmp, ignore_errors=True)
 print("OK" if not fails else f"{len(fails)} FAILED")

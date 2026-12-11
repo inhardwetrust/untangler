@@ -162,6 +162,9 @@ Two parts, a splitter:
     A click on a KiCad pad (no point, no line there) picks the pad
     (outlined yellow): Pad, Pin name, Net (and KiCad's net when a local
     swap changed it), Class, Part, Layers, Size, X / Y; read-only.
+  - **Pads connected to nothing** in KiCad (no net, "unconnected-...", or
+    the only pad of their net on the board) are drawn see-through
+    (NC_OPACITY), their text too.
   - **Suppressed vias**: a right click on a KiCad via (no line there):
     Suppress via / Unsuppress via / Unsuppress all vias. A suppressed via
     is drawn grey and see-through; KiCad keeps it (a later button will
