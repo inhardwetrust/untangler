@@ -32,6 +32,11 @@
 #   a = "U6.B8"                        # the nets of pads a and b exchanged
 #   b = "U6.D7"
 #
+#   [[suppressed_vias]]                # KiCad vias switched off here (grey); KiCad still has them
+#   x = 205.1                          # where it is, mm (the key)
+#   y = 83.2
+#   net = "/DDR3_DQ8"                  # for information
+#
 #   [[paths]]                          # the points a connection line passes through
 #   a = "U1.E2"                        # from pad a ...
 #   b = "U6.D7"                        # ... to pad b
@@ -107,6 +112,7 @@ class Session:
     layers: list = field(default_factory=list)           # SandboxItem: the Work layers, in order
     layers_set: bool = False                             # False: not chosen yet (the window puts copper in)
     swaps: list = field(default_factory=list)            # [(pad a, pad b)], in order (see model/swaps.py)
+    suppressed_vias: dict = field(default_factory=dict)  # KiCad vias switched off: "x,y" -> net (info)
     paths: dict = field(default_factory=dict)            # path_key(a, b) -> (a, [(x, y), ...], [layer per segment])
     path: str = ""
     error: str = ""
@@ -309,6 +315,8 @@ class Session:
                     color = VIRTUAL_COLORS[0]
                 s.layers.append(SandboxItem(str(it["name"]), bool(it.get("visible", True)), "", virtual, color))
             s.swaps = [(str(it["a"]), str(it["b"])) for it in d.get("swaps", [])]
+            s.suppressed_vias = {f"{float(it['x']):.4f},{float(it['y']):.4f}": str(it.get("net", ""))
+                                 for it in d.get("suppressed_vias", [])}
             for it in d.get("paths", []):
                 s.set_path(str(it["a"]), str(it["b"]), [(float(x), float(y)) for x, y in it.get("points", [])],
                            [str(x) for x in it.get("layers", [])])
@@ -334,6 +342,9 @@ class Session:
                    ([f"color = [{', '.join(str(int(c)) for c in it.color)}]"] if it.virtual and it.color else []) + [""]
         for a, b2 in self.swaps:
             out += ["[[swaps]]", f"a = {q(a)}", f"b = {q(b2)}", ""]
+        for key in sorted(self.suppressed_vias):
+            x, y = key.split(",")
+            out += ["[[suppressed_vias]]", f"x = {x}", f"y = {y}", f"net = {q(self.suppressed_vias[key])}", ""]
         for key in sorted(self.paths):
             a, pts, lay = self.paths[key]
             other = key.split("|")[1] if key.split("|")[0] == a else key.split("|")[0]

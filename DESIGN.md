@@ -162,6 +162,11 @@ Two parts, a splitter:
     A click on a KiCad pad (no point, no line there) picks the pad
     (outlined yellow): Pad, Pin name, Net (and KiCad's net when a local
     swap changed it), Class, Part, Layers, Size, X / Y; read-only.
+  - **Suppressed vias**: a right click on a KiCad via (no line there):
+    Suppress via / Unsuppress via / Unsuppress all vias. A suppressed via
+    is drawn grey and see-through; KiCad keeps it (a later button will
+    delete the suppressed ones in KiCad). Kept in session.toml
+    ([[suppressed_vias]] x, y, net; the key is the position).
   - **Active layer**: the layer picked (selected) in Work layers is drawn
     over the other copper, as in KiCad; nothing picked: the list's order.
     The lines' segments stack the same way: picked nets over all, then

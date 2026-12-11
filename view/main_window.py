@@ -126,6 +126,7 @@ class MainWindow(QMainWindow):
         self.view.selection_changed.connect(self._view_selection)
         self.view.segment_menu.connect(self.show_segment_menu)
         self.view.pad_menu.connect(lambda pid, gpos: self.pad_menu(pid).exec(gpos))
+        self.view.via_menu.connect(lambda key, gpos: self.via_menu(key).exec(gpos))
         self.view.path_changed.connect(self.change_path)
         self.layers = LayersPanel(self.view)
         self.view.overlays.append(self.layers)
@@ -577,6 +578,41 @@ class MainWindow(QMainWindow):
             self.change_paths(edits)        # picked objects that no longer exist drop out of the selection
             self.statusBar().showMessage(f"{net}: {len(edits)} line{'s' if len(edits) > 1 else ''} straight again")
 
+    def via_menu(self, key):
+        """A KiCad via's menu: suppress it (grey, see-through) or bring it back."""
+        menu = QMenu(self)
+        v = self.view.via_items[key][0] if key in self.view.via_items else None
+        if v is None:
+            return menu
+        off = key in self.session.suppressed_vias
+        menu.addAction(f"Via {v.net or '(no net)'}  at {v.x:.3f}, {v.y:.3f}" + ("  (suppressed)" if off else ""))\
+            .setEnabled(False)
+        menu.addSeparator()
+        if off:
+            menu.addAction("Unsuppress via", lambda: self.suppress_vias([key], False))
+        else:
+            menu.addAction("Suppress via", lambda: self.suppress_vias([key], True))
+        n = len(self.session.suppressed_vias)
+        if n:
+            menu.addAction(f"Unsuppress all vias ({n})", lambda: self.suppress_vias(list(self.session.suppressed_vias), False))
+        return menu
+
+    def suppress_vias(self, keys, on):
+        """Suppress (or bring back) KiCad vias: only here, KiCad keeps them; saved in the session."""
+        for key in keys:
+            if on:
+                v = self.view.via_items.get(key, (None,))[0]
+                self.session.suppressed_vias[key] = v.net if v is not None else ""
+            else:
+                self.session.suppressed_vias.pop(key, None)
+        err = self.session.save()
+        if err:
+            self.statusBar().showMessage(f"session not saved: {err}")
+        self.view.set_suppressed_vias(self.session.suppressed_vias)
+        n = len(self.session.suppressed_vias)
+        self.statusBar().showMessage(f"{'suppressed' if on else 'unsuppressed'} {len(keys)} via"
+                                     f"{'s' if len(keys) != 1 else ''}; {n} suppressed in all")
+
     def pad_menu(self, pid):
         """A KiCad pad's menu: its net into the Nets sandbox (root or a subfolder), moved, or taken out."""
         menu = QMenu(self)
@@ -957,6 +993,7 @@ class MainWindow(QMainWindow):
         self.view.copper_layers = ses.copper_shown()
         self.view.layer_colors = self.layer_colors()
         self.view.shown_layers = set(ses.layers_shown())
+        self.view.suppressed_vias = set(ses.suppressed_vias)
         self.view.layer_order = [x.ref for x in ses.layers]
         if board:
             self.view.build(board, self._refs(), self.lines, ses.margin)

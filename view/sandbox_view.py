@@ -98,6 +98,14 @@ def pad_path(p):
     return t.map(path)
 
 
+SUPPRESSED = (140, 140, 140)            # a suppressed KiCad via: grey, see-through
+
+
+def via_key(v):
+    """A KiCad via's key in the session: its position, "x,y" in mm (two vias never share one)."""
+    return f"{v.x:.4f},{v.y:.4f}"
+
+
 def pie_path(x, y, r, n, i, hole=0.0):
     """Slice i of n of a disc at (x, y) (a ring when hole > 0), starting at the top, clockwise on screen."""
     path = QPainterPath()
@@ -126,6 +134,7 @@ class SandboxView(QGraphicsView):
     selection_changed = Signal()        # nets or objects changed by the mouse / keys
     segment_menu = Signal(str, int, QPoint)   # a right click on a segment: line key, segment, global pos
     pad_menu = Signal(str, QPoint)            # a right click on a KiCad pad (no line there): "U6.B8", global pos
+    via_menu = Signal(str, QPoint)            # a right click on a KiCad via (no line there): its key, global pos
     path_changed = Signal(str, str, list, list)   # a, b, the points from a, the segment layers from a
 
     def __init__(self, parent=None):
@@ -158,6 +167,8 @@ class SandboxView(QGraphicsView):
         self.swapped_pads = set()       # pad ids ("U6.B8") whose net a local swap changed: ringed
         self.pad_colors = "net"         # "net": the netclass colors; "copper": the pad's copper layer color
         self.picked_pad = ""            # a KiCad pad picked by a click ("U6.B8"), shown in Properties
+        self.via_items = {}             # via key -> (Via, its items)
+        self.suppressed_vias = set()    # via keys drawn grey and see-through (see via_key)
         self.pad_texts = []             # (text item, "number" | "net", its letters' height in mm)
         self.show_pad_text = True
         self._pad_mark = None
@@ -207,19 +218,24 @@ class SandboxView(QGraphicsView):
             item.setData(0, t.layer)
             sc.addItem(item); self.copper_items.append(item)
         stack = [L.name for L in board.layers if L.kind == "copper"] or ["F.Cu", "B.Cu"]
+        self.via_items = {}
         for v in vias:
+            items = []
             if self.pad_colors == "copper":     # a ring in slices: one per copper layer it joins
                 for i, lay in enumerate(stack):
                     item = QGraphicsPathItem(pie_path(v.x, v.y, v.d / 2, len(stack), i, v.d / 4))
-                    item.setPen(Qt.NoPen); item.setBrush(QBrush(_qc(self._layer_rgb(lay), 230)))
-                    item.setZValue(Z_VIA); item.setData(0, "via")
-                    sc.addItem(item); self.copper_items.append(item)
-                continue
-            r = v.d * 3 / 8                     # a ring: pen on a circle, no path booleans
-            item = QGraphicsEllipseItem(v.x - r, v.y - r, 2 * r, 2 * r)
-            item.setPen(pen(VIA_COLOR, 220, v.d / 4)); item.setBrush(Qt.NoBrush); item.setZValue(Z_VIA)
-            item.setData(0, "via")
-            sc.addItem(item); self.copper_items.append(item)
+                    item.setPen(Qt.NoPen); item.setData(1, lay)
+                    items.append(item)
+            else:
+                r = v.d * 3 / 8                 # a ring: pen on a circle, no path booleans
+                item = QGraphicsEllipseItem(v.x - r, v.y - r, 2 * r, 2 * r)
+                item.setBrush(Qt.NoBrush); item.setData(2, v.d / 4)
+                items.append(item)
+            for item in items:
+                item.setZValue(Z_VIA); item.setData(0, "via")
+                sc.addItem(item); self.copper_items.append(item)
+            self.via_items[via_key(v)] = (v, items)
+            self._style_via(via_key(v))
         brushes = {}
         for f in fps:
             for p in f.pads:
@@ -294,6 +310,31 @@ class SandboxView(QGraphicsView):
     def set_pad_text_visible(self, on):
         self.show_pad_text = bool(on)
         self.update_pad_text()
+
+    def _style_via(self, key):
+        """A KiCad via's look: its colors, or grey and see-through when suppressed."""
+        v, items = self.via_items[key]
+        off = key in self.suppressed_vias
+        for it in items:
+            if isinstance(it, QGraphicsEllipseItem):
+                it.setPen(self._pen(SUPPRESSED if off else VIA_COLOR, 90 if off else 220, it.data(2)))
+            else:
+                it.setBrush(QBrush(_qc(SUPPRESSED, 90) if off else _qc(self._layer_rgb(it.data(1)), 230)))
+            it.setOpacity(0.6 if off else 1.0)
+
+    def set_suppressed_vias(self, keys):
+        self.suppressed_vias = set(keys)
+        for key in self.via_items:
+            self._style_via(key)
+
+    def via_at(self, x, y):
+        """The KiCad via under a scene point (a shown one), or None."""
+        best, bd = None, 1e9
+        for key, (v, items) in self.via_items.items():
+            d = math.hypot(v.x - x, v.y - y)
+            if d <= v.d / 2 and d < bd and items and items[0].isVisible():
+                best, bd = v, d
+        return best
 
     def _swap_ring(self, f, p):
         if f"{f.ref}.{p.number}" in self.swapped_pads:      # a local swap: an orange ring
@@ -623,6 +664,10 @@ class SandboxView(QGraphicsView):
         hit = self.line_at(pos)
         if hit is None:
             q = self.mapToScene(pos.toPoint())
+            via = self.via_at(q.x(), q.y()) if self.show_copper else None
+            if via is not None:
+                self.via_menu.emit(via_key(via), self.viewport().mapToGlobal(pos.toPoint()))
+                return
             pad = self.pad_at(q.x(), q.y())
             if pad is not None:
                 pid = f"{pad.ref}.{pad.number}"
