@@ -454,7 +454,19 @@ class MainWindow(QMainWindow):
             if value:
                 a.setIcon(swatch_icon(self._layer_color(value)))
             a.triggered.connect(lambda _=False, value=value: self.set_segment_layer(key, s, value))
+        menu.addSeparator()
+        bent = [x for x in self.lines if x.net == l.net and (x.mid or any(x.seg_layers()))]
+        clear = menu.addAction(f"Clear net {l.net}", lambda: self.clear_net(l.net))
+        clear.setEnabled(bool(bent))
+        clear.setToolTip("all its lines straight again: no points, no layers (as KiCad gives them)")
         return menu
+
+    def clear_net(self, net):
+        """Every line of `net` back to KiCad's straight connection: no points, no layers (one undo step)."""
+        edits = [(x.a, x.b, [], []) for x in self.lines if x.net == net and (x.mid or any(x.seg_layers()))]
+        if edits:
+            self.change_paths(edits)        # picked objects that no longer exist drop out of the selection
+            self.statusBar().showMessage(f"{net}: {len(edits)} line{'s' if len(edits) > 1 else ''} straight again")
 
     def show_segment_menu(self, key, s, gpos):
         self.segment_menu(key, s).exec(gpos)

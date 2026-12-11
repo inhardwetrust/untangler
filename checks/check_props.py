@@ -228,6 +228,25 @@ check(P.widgets["layer"].currentText() == "B.Cu", "Properties show B.Cu")
 [a for a in w.segment_menu(dq0.key, 0).actions() if a.isCheckable()][0].trigger(); app.processEvents()
 check(next(l for l in w.lines if l.net == "/DDR3_DQ0").seg_layers() == [""], "(none) takes the layer away")
 
+# Clear net: every line of the net straight, no layers; one undo step
+dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+check(dq8.mid and any(dq8.seg_layers()), "DQ8 bent and with layers before Clear net")
+m = w.segment_menu(k8, 0)
+clear = next(a for a in m.actions() if a.text().startswith("Clear net"))
+check(clear.isEnabled() and "/DDR3_DQ8" in clear.text(), "the menu has Clear net /DDR3_DQ8")
+v.set_selection(["/DDR3_DQ8"], [("pt", k8, 2), ("seg", k8, 1)])
+n_undo = len(w.undo_stack)
+clear.trigger(); app.processEvents()
+dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+check(dq8.mid == [] and dq8.seg_layers() == [""] and k8 not in w.session.paths, "Clear net: straight, no layers, nothing kept")
+check(len(w.undo_stack) == n_undo + 1 and v.objects == set(), "one undo step; picked objects gone with the points")
+check(dq8.point_kinds() == ["pad", "pad"], "no vias left")
+check(not next(a for a in w.segment_menu(k8, 0).actions() if a.text().startswith("Clear net")).isEnabled(),
+      "a plain net: Clear net disabled")
+w.undo(); app.processEvents()
+dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+check(len(dq8.mid) == 2 and dq8.seg_layers()[0] == "draft", "undo brings the points and layers back")
+
 # Esc clears; saved
 v.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)); app.processEvents()
 check(not v.objects and not v.selected and P.summary.text() == "Nothing selected", "Esc clears")

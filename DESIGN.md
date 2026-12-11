@@ -108,7 +108,9 @@ Two parts, a splitter:
     yellow. Selecting in the Nets list selects nets only.
   - Right click (no drag; a right drag pans) on a segment picks it alone and
     opens its menu: the layers right there ((none), the Work layers, the
-    current one checked). Several segments: Properties.
+    current one checked). Several segments: Properties. The same menu has
+    "Clear net": every line of the segment's net back to KiCad's straight
+    connection (no points, no layers), one undo step.
   - **Properties** (top of the left column): the selection's properties.
     Segments: Net, Layer (choice), Length. Points: Net, Kind
     (point / via / pad / pad via), X, Y (editable unless an end), Layers
