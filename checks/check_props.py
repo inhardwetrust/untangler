@@ -165,6 +165,17 @@ col = next(l.color for l in w.session.layers if l.ref == "draft")
 outl = [it for it in v.line_items[v.index[k8]].items if it.pen().widthF() > 5]
 check(any((it.pen().color().red(), it.pen().color().green(), it.pen().color().blue()) == col for it in outl),
       "a virtual layer's color on the outline")
+w.layerpick.visibility_requested.emit("draft", False); app.processEvents()
+outl = lambda: [it for it in v.line_items[v.index[k8]].items if it.pen().widthF() > 5]
+check(not any((it.pen().color().red(), it.pen().color().green(), it.pen().color().blue()) == col for it in outl()),
+      "the virtual layer's eye off: its outline goes")
+check(next(l for l in w.lines if l.net == "/DDR3_DQ8").seg_layers()[0] == "draft", "the segment keeps its layer")
+w.layerpick.visibility_requested.emit("B.Cu", False); app.processEvents()
+check(not any(it.pen().color().blue() == 196 for it in outl()), "a board layer's eye off: its outlines go too")
+w.layerpick.visibility_requested.emit("B.Cu", True)
+w.layerpick.visibility_requested.emit("draft", True); app.processEvents()
+check(any((it.pen().color().red(), it.pen().color().green(), it.pen().color().blue()) == col for it in outl()),
+      "eye on: back")
 w.ask_color = lambda rgb, t: (1, 2, 3)
 w.color_virtual_layer("draft"); app.processEvents()
 outl = [it for it in v.line_items[v.index[k8]].items if it.pen().widthF() > 5]

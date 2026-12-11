@@ -97,7 +97,8 @@ Two parts, a splitter:
     different layers it is a via; an end (a pad) is a via when its
     segment's layer is not one of the pad's layers. A segment with a layer
     is drawn with an outline in the layer's color (virtual: its own; board:
-    KiCad-like defaults); a via gets a white ring. A new point splits a
+    KiCad-like defaults) while the layer is shown (in Work layers, eye
+    open; the segment keeps its layer either way); a via gets a white ring. A new point splits a
     segment (both halves keep the layer); a removed point joins two (the
     first's layer, else the second's). Kept in `[[paths]]` as `layers`.
   - **Selection of objects.** A click on a point or a segment picks it (and

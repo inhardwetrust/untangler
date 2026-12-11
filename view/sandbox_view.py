@@ -11,7 +11,8 @@
 # selected object is drawn yellow. Any change made here emits
 # `selection_changed`.
 # Layers: a segment with a layer gets an outline in the layer's color
-# (`layer_colors`); a point that is a via (see connections.py) gets a ring.
+# (`layer_colors`) when the layer is shown (`shown_layers`: in Work layers,
+# eye open); a point that is a via (see connections.py) gets a ring.
 #
 # Mouse:
 # - wheel zooms at the cursor; middle or right drag pans; F / Home fits;
@@ -119,6 +120,7 @@ class SandboxView(QGraphicsView):
         self.selected = set()           # the selected nets
         self.objects = set()            # ("seg" | "pt", line key, index) of the selected nets' lines
         self.layer_colors = {}          # layer name -> (r, g, b): the outline of a segment on it
+        self.shown_layers = None        # layers whose outlines are drawn (Work layers, eye open); None = all
         self.index = {}                 # line key -> line index
         self.show_copper, self.show_lines = True, True
         self.highlight = None
@@ -226,7 +228,7 @@ class SandboxView(QGraphicsView):
         layers = l.seg_layers()
         for s, (x0, y0, x1, y1) in enumerate(l.segments()):
             lay = layers[s]
-            if lay:                                     # the layer's outline, under the line
+            if lay and (self.shown_layers is None or lay in self.shown_layers):   # the layer's outline, under the line
                 o = QGraphicsLineItem(x0, y0, x1, y1)
                 o.setPen(self._pen(self.layer_colors.get(lay, (160, 160, 160)), 230, max(w, 1) + 2 * OUTLINE_PX, True))
                 o.setZValue(z - 0.5)

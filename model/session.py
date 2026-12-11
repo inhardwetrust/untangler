@@ -192,6 +192,10 @@ class Session:
         self.layers = rest[:idx] + moving + rest[idx:]
         self.layers_set = True
 
+    def layers_shown(self):
+        """Every layer drawn (board and virtual): in Work layers with the eye open."""
+        return [l.ref for l in self.layers if l.visible]
+
     def copper_shown(self):
         """The board layers drawn, top of the list first: in Work layers, eye open, not virtual."""
         return [l.ref for l in self.layers if l.visible and not l.virtual]
