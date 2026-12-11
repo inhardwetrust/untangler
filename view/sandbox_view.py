@@ -26,9 +26,10 @@
 #   moved segment. On release `path_changed(a, b, points, layers)` (the
 #   line's points and segment layers from pad a). A press without a move
 #   (< DRAG_PX) only selects;
-# - Shift+click on a segment picks it as one of a pair (at most two: the
-#   oldest goes; a plain click before counts as the first); Shift+click on a
-#   picked one takes it away. A pair is what a schematic swap works on;
+# - Shift+click on a segment adds it (any number, of at most two nets: a
+#   third net drops the net picked longest ago; a plain click before counts
+#   as the first); Shift+click on a picked one takes it away. Segments of
+#   two nets are what a schematic swap works on;
 # - right click (no drag) on a segment picks it alone (on one of a picked
 #   pair: the pair stays) and emits
 #   `segment_menu(key, segment index, global position)`: the window shows
@@ -450,7 +451,7 @@ class SandboxView(QGraphicsView):
         k, s = hit
         l = self.lines[k]
         obj = ("seg", l.key, s)
-        if obj in self.objects and self.pair():                 # on a picked pair: the pair stays
+        if obj in self.objects and self.segments_picked():      # on a picked group: it stays
             self.segment_menu.emit(l.key, s, self.viewport().mapToGlobal(pos.toPoint()))
             return
         if self.objects != {obj}:
@@ -460,22 +461,32 @@ class SandboxView(QGraphicsView):
         self.segment_menu.emit(l.key, s, self.viewport().mapToGlobal(pos.toPoint()))
 
     def _pick_pair(self, obj):
-        """Shift+click on a segment: one of a pair (at most two; the oldest goes)."""
+        """Shift+click on a segment: add it (or take it away). Any number of segments, of at most two
+        nets: a segment of a third net drops the segments of the net picked longest ago."""
+        net = lambda o: self.lines[self.index[o[1]]].net
         pair = [o for o in self._pair if o in self.objects and o[0] == "seg"]
         if obj in pair:
             pair.remove(obj)
         else:
-            pair = (pair + [obj])[-2:]
+            pair.append(obj)
+        while len({net(o) for o in pair}) > 2:
+            old = net(pair[0])
+            pair = [o for o in pair if net(o) != old]
         self._pair = pair
-        self.set_selection({self.lines[self.index[o[1]]].net for o in pair}, pair)
+        self.set_selection({net(o) for o in pair}, pair)
         self.selection_changed.emit()
 
     def pair(self):
-        """The two picked segments, in order, when the selection is exactly that; else []."""
-        objs = sorted(self.objects)
-        if len(objs) != 2 or any(o[0] != "seg" for o in objs):
+        """The picked segments, in order, when they are of exactly two nets (a swap's pair); else []."""
+        objs = [o for o in self._pair if o in self.objects] if set(self._pair) == self.objects else sorted(self.objects)
+        if not objs or any(o[0] != "seg" for o in objs):
             return []
-        return [o for o in self._pair if o in self.objects] if set(self._pair) == self.objects else objs
+        return objs if len({self.lines[self.index[o[1]]].net for o in objs}) == 2 else []
+
+    def segments_picked(self):
+        """All picked objects, when they are only segments and more than one; else []."""
+        objs = sorted(self.objects)
+        return objs if len(objs) > 1 and all(o[0] == "seg" for o in objs) else []
 
     def _pick(self, obj, ctrl):
         """A click: obj (or None) selected; with Ctrl added / taken away."""

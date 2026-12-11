@@ -71,15 +71,29 @@ o1 = l1.b if p == l1.a else l1.a
 w.change_path(l1.a, l1.b, [((l1.x0 + l1.x1) / 2, (l1.y0 + l1.y1) / 2 - 1)], ["F.Cu", "B.Cu"]); app.processEvents()
 k1, k2 = l1.key, l2.key
 
-# Shift pairs
+# Shift: any number of segments, of at most two nets
 v._pick(("seg", k1, 0), False)
 v._pick_pair(("seg", k2, 0))
 check(v.pair() and set(v.pair()) == {("seg", k1, 0), ("seg", k2, 0)} and v.selected == {l1.net, l2.net},
-      "click + Shift+click: a pair of two nets")
+      "click + Shift+click: segments of two nets")
 v._pick_pair(("seg", k1, 1))
-check(set(v.pair()) == {("seg", k2, 0), ("seg", k1, 1)}, "a third Shift+click: the oldest goes")
-v._pick_pair(("seg", k1, 1)); v._pick_pair(("seg", k1, 0))
-check(set(v.pair()) == {("seg", k2, 0), ("seg", k1, 0)}, "Shift+click on a picked one takes it away")
+check(set(v.objects) == {("seg", k1, 0), ("seg", k2, 0), ("seg", k1, 1)} and v.pair(),
+      "a second segment of the same net: added, still a pair of nets")
+k5 = free[4].key
+v._pick_pair(("seg", k5, 0))
+check(v.objects == {("seg", k2, 0), ("seg", k5, 0)} and v.selected == {l2.net, free[4].net},
+      "a third net: the net picked longest ago goes, all its segments")
+v._pick(("seg", k1, 0), False); v._pick_pair(("seg", k1, 1))
+check(v.objects == {("seg", k1, 0), ("seg", k1, 1)} and not v.pair() and v.segments_picked(),
+      "two segments of one net: picked, not a pair")
+mg = w.segment_menu(k1, 0)
+check(any(a.text().endswith("2 segments") for a in mg.actions()) and not any(a.isCheckable() for a in mg.actions())
+      and any(a.text().startswith("Clear net") for a in mg.actions()), "their menu: a count, Clear net, no layers")
+v._pick_pair(("seg", k2, 0))
+check(set(v.pair()) == {("seg", k1, 0), ("seg", k1, 1), ("seg", k2, 0)}, "plus one of another net: a pair")
+ms = w.segment_menu(k1, 1)
+check(any(a.text().startswith("Swap at U6") for a in ms.actions()), "the swap menu with two segments on one side")
+v._pick_pair(("seg", k1, 1))
 m = w.segment_menu(k1, 0)
 texts = [a.text() for a in m.actions()]
 check(not any(a.isCheckable() for a in m.actions()) and not any(t.startswith("Clear net") for t in texts),

@@ -464,10 +464,21 @@ class MainWindow(QMainWindow):
         if k is None:
             return menu
         pair = self.view.pair()
+        group = self.view.segments_picked()
+        if group and ("seg", key, s) in group and not pair:    # several segments of one net
+            l = self.view.lines[k]
+            menu.addAction(f"{l.net}: {len(group)} segments").setEnabled(False)
+            menu.addAction("their layer: in Properties").setEnabled(False)
+            menu.addSeparator()
+            menu.addAction(f"Clear net {l.net}", lambda: self.clear_net(l.net))
+            return menu
         if ("seg", key, s) in pair:
             v = self.view
-            l1, l2 = (v.lines[v.index[o[1]]] for o in pair)
-            menu.addAction(f"{l1.net} \u2194 {l2.net}").setEnabled(False)
+            by_net = {}
+            for o in pair:
+                by_net.setdefault(v.lines[v.index[o[1]]].net, []).append(o)
+            n1, n2 = list(by_net)
+            menu.addAction(f"{n1} \u2194 {n2}").setEnabled(False)
             choices = self.swap_choices(pair)
             if isinstance(choices, str):
                 menu.addAction(f"no swap: {choices}").setEnabled(False)
@@ -684,9 +695,15 @@ class MainWindow(QMainWindow):
     def swap_choices(self, pair):
         """[(text, p, q)] for a pair of segments: per part both lines end on, the two pads; or a reason text."""
         v = self.view
-        l1, l2 = (v.lines[v.index[o[1]]] for o in pair)
-        if l1.net == l2.net:
-            return "both segments are of one net"
+        lines = {}
+        for o in pair:
+            l = v.lines[v.index[o[1]]]
+            lines.setdefault(l.net, {})[l.key] = l
+        if len(lines) != 2:
+            return "the segments are of one net" if len(lines) < 2 else "segments of more than two nets"
+        if any(len(ls) > 1 for ls in lines.values()):
+            return "pick segments of one line per net"
+        l1, l2 = (next(iter(ls.values())) for ls in lines.values())
         out = []
         for ref in sorted({e.split(".", 1)[0] for e in (l1.a, l1.b)} & {e.split(".", 1)[0] for e in (l2.a, l2.b)}):
             e1 = [e for e in (l1.a, l1.b) if e.split(".", 1)[0] == ref]
@@ -732,7 +749,7 @@ class MainWindow(QMainWindow):
                     for key in (l.key, "|".join(sorted(swap.get(e, e) for e in (l.a, l.b)))):
                         self.session.paths.pop(key, None)       # ... and where the swap moved them
             new_objs = {(k, key, 0) for k, key, _ in new_objs}
-            pair = [(k, key, 0) for k, key, _ in pair]
+            pair = list(dict.fromkeys((k, key, 0) for k, key, _ in pair))
         v.objects, v._pair = new_objs, pair
         self._swaps_changed()
         self.statusBar().showMessage(f"swapped {p} \u2194 {q}{', nets reset' if reset else ''}"
