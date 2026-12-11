@@ -120,6 +120,21 @@ v.set_selection(["/DDR3_DQ8"], [("seg", k8, 1)]); w.update_props()
 w.edit_property("layer", "B.Cu"); app.processEvents()
 dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
 check(dq8.point_kinds() == ["pad", "via", "pad via"], f"F.Cu | B.Cu: the point is a via, the end on the F.Cu pad too: {dq8.point_kinds()}")
+# length by layer and vias: in the segment view and in the net view
+import math as _m                                # noqa: E402
+segs = dq8.segments()
+la, lb = (_m.hypot(x1 - x0, y1 - y0) for x0, y0, x1, y1 in segs)
+check(P.widgets["net_vias"].text() == "2" and "F.Cu" in P.widgets["net_by_layer"].text()
+      and "B.Cu" in P.widgets["net_by_layer"].text(), f"net vias 2, by layer: {P.widgets['net_by_layer'].text()}")
+tot, by, nv = w.net_stats("/DDR3_DQ8")
+check(abs(by["F.Cu"] - la) < 1e-6 and abs(by["B.Cu"] - lb) < 1e-6 and abs(tot - la - lb) < 1e-6 and nv == 2,
+      f"net_stats: F.Cu {by['F.Cu']:.2f} B.Cu {by['B.Cu']:.2f} vias {nv}")
+v.set_selection(["/DDR3_DQ8", "/DDR3_DQ0"], []); w.update_props(); app.processEvents()
+check(P.widgets["vias"].text() == "<mixed>" and "DDR3_DQ8: " in P.widgets["by_net"].text()
+      and "2 vias" in P.widgets["by_net"].text(), "two nets: vias mixed, a row per net")
+v.set_selection(["/DDR3_DQ8"], []); w.update_props(); app.processEvents()
+check(P.widgets["vias"].text() == "2" and abs(float(P.widgets["length"].text()) - tot) < 0.01,
+      f"one net: length {P.widgets['length'].text()}, 2 vias")
 halves = [it for it in v.line_items[v.index[k8]].items if it.__class__.__name__ == "QGraphicsPathItem"]
 cols = sorted({(h.pen().color().red(), h.pen().color().green(), h.pen().color().blue()) for h in halves})
 check(len(halves) == 4 and cols == [(77, 127, 196), (200, 52, 52)],

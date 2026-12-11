@@ -147,6 +147,12 @@ Two parts, a splitter:
     around it. Nets only: Net, Class, Points. Different values show
     `<mixed>`; a new value goes to every selected object, one undo step.
     Objects of different kinds: only their count, no properties.
+    Routing numbers, of the drawn lines only (not KiCad's copper): a net
+    shows Length, By layer ("F.Cu 12.30 · B.Cu 4.10 · (none) 1.00") and
+    Vias (points where the layer changes, plus ends on a pad that lacks the
+    segment's layer); several nets add a row each (By net, in %), Vias
+    mixed when they differ; picked segments / points show the same for
+    their net (Net length, Net by layer, Net vias).
     A click on a KiCad pad (no point, no line there) picks the pad
     (outlined yellow): Pad, Pin name, Net (and KiCad's net when a local
     swap changed it), Class, Part, Layers, Size, X / Y; read-only.

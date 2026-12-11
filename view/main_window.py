@@ -407,6 +407,14 @@ class MainWindow(QMainWindow):
                 self.props.show_fields("Nothing selected")
                 return
             lines = [l for l in self.lines if l.net in self.view.selected]
+            st = {n: self.net_stats(n) for n in nets}
+            route = [Field("length", "Length, mm", "float", [round(st[n][0], 2) for n in nets], editable=False),
+                     Field("by_layer", "By layer", values=[self.stats_text(st[n]) for n in nets]),
+                     Field("vias", "Vias", values=[st[n][2] for n in nets])]
+            if len(nets) > 1:
+                route.append(Field("by_net", "By net", values=["\n".join(
+                    f"{n.rsplit('/', 1)[-1]}: {st[n][0]:.2f} mm, {st[n][2]} via{'s' if st[n][2] != 1 else ''}"
+                    f"  ({self.stats_text(st[n], share=True)})" for n in nets)]))
             self.props.show_fields(
                 f"{len(nets)} net{'s' if len(nets) > 1 else ''}",
                 [Field("net", "Net", values=nets),
@@ -414,7 +422,7 @@ class MainWindow(QMainWindow):
                        else [MIXED_NETS]),
                  Field("class", "Class", values=[self.board.netclass_of(n) if self.board else "" for n in nets]),
                  Field("points", "Points", values=[sum(len(l.mid) for l in lines)] if len(nets) > 1 else
-                       [sum(len(l.mid) for l in lines)])])
+                       [sum(len(l.mid) for l in lines)])] + route)
             return
         if len(kinds) > 1:
             n_pt = sum(1 for o in objs if o[0] == "pt")
@@ -433,7 +441,7 @@ class MainWindow(QMainWindow):
                 [Field("net", "Net", values=[l.net for _, l, _ in objs]),
                  Field("ends", "From / to", values=[self.line_ends(l) for _, l, _ in objs]),
                  Field("layer", "Layer", "choice", layers, self.layer_choices(layers)),
-                 Field("length", "Length, mm", "float", lengths, editable=False)])
+                 Field("length", "Length, mm", "float", lengths, editable=False)] + self._net_route_fields(objs))
             return
         kinds_pt, xs, ys, around, free = [], [], [], [], True
         for _, l, i in objs:
@@ -455,7 +463,7 @@ class MainWindow(QMainWindow):
              Field("kind", "Kind", values=kinds_pt),
              Field("x", "X, mm", "float", xs, editable=free),
              Field("y", "Y, mm", "float", ys, editable=free),
-             Field("layers", "Layers", values=around)])
+             Field("layers", "Layers", values=around)] + self._net_route_fields(objs))
 
     def layer_choices(self, current=()):
         """[(value, text)] for a segment's layer: (none), the Work layers, and any current one not among them."""
@@ -561,6 +569,41 @@ class MainWindow(QMainWindow):
             return
         layers[s] = value or ""
         self.change_paths([(l.a, l.b, list(l.mid), layers)])
+
+    def net_stats(self, net):
+        """(length, {layer: length}, vias) of the net's drawn lines; "" = no layer. A via: a point where
+        the layer changes, or an end whose segment's layer the pad lacks."""
+        total, by, vias = 0.0, {}, 0
+        for l in self.lines:
+            if l.net != net:
+                continue
+            for (x0, y0, x1, y1), lay in zip(l.segments(), l.seg_layers()):
+                d = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
+                total += d
+                by[lay] = by.get(lay, 0.0) + d
+            vias += sum(1 for k in l.point_kinds() if k.endswith("via"))
+        return total, by, vias
+
+    def stats_text(self, st, share=False):
+        """ "F.Cu 12.30 · B.Cu 4.10 · (none) 1.00" (or in % with share), the longest first."""
+        total, by, _ = st
+        if not by:
+            return "-"
+        items = sorted(by.items(), key=lambda kv: -kv[1])
+        if share:
+            return " · ".join(f"{k or '(none)'} {100 * v / total:.0f}%" for k, v in items if total)
+        return " · ".join(f"{k or '(none)'} {v:.2f}" for k, v in items)
+
+    def _net_route_fields(self, objs):
+        """Length by layer and vias of the nets the picked objects are on (mixed when they differ)."""
+        st = {}
+        for _, l, _ in objs:
+            if l.net not in st:
+                st[l.net] = self.net_stats(l.net)
+        nets = [l.net for _, l, _ in objs]
+        return [Field("net_length", "Net length, mm", "float", [round(st[n][0], 2) for n in nets], editable=False),
+                Field("net_by_layer", "Net by layer", values=[self.stats_text(st[n]) for n in nets]),
+                Field("net_vias", "Net vias", values=[st[n][2] for n in nets])]
 
     def _pad_props(self, pid):
         """A KiCad pad picked: its pin and its net (the local swaps applied; KiCad's too when it differs)."""
