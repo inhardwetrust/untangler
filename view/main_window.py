@@ -397,6 +397,8 @@ class MainWindow(QMainWindow):
         return out
 
     def update_props(self):
+        if self.view.picked_pad:
+            return self._pad_props(self.view.picked_pad)
         objs = self._selected_objects()
         kinds = {o[0] for o in objs}
         if not objs:
@@ -559,6 +561,28 @@ class MainWindow(QMainWindow):
             return
         layers[s] = value or ""
         self.change_paths([(l.a, l.b, list(l.mid), layers)])
+
+    def _pad_props(self, pid):
+        """A KiCad pad picked: its pin and its net (the local swaps applied; KiCad's too when it differs)."""
+        ref, num = pid.split(".", 1)
+        fp = self.board.footprints.get(ref) if self.board else None
+        p = next((x for x in fp.pads if x.number == num), None) if fp else None
+        if p is None:
+            self.props.show_fields(f"Pad {pid}: not on the board")
+            return
+        kfp = self.kicad_board.footprints.get(ref) if self.kicad_board else None
+        kicad_net = next((x.net for x in kfp.pads if x.number == num), p.net) if kfp else p.net
+        fields = [Field("pad", "Pad", values=[pid]),
+                  Field("pin", "Pin name", values=[p.function or "-"]),
+                  Field("net", "Net", values=[p.net or "(none)"])]
+        if kicad_net != p.net:
+            fields.append(Field("kicad_net", "KiCad net", values=[f"{kicad_net}  (a local swap changed it)"]))
+        fields += [Field("class", "Class", values=[self.board.netclass_of(p.net) if p.net else "-"]),
+                   Field("part", "Part", values=[f"{ref}  {fp.value}".strip()]),
+                   Field("layers", "Layers", values=[", ".join(p.layers) or "-"]),
+                   Field("size", "Size, mm", values=[f"{p.sx:.3f} x {p.sy:.3f}  ({p.shape})"]),
+                   Field("at", "X, Y, mm", values=[f"{p.x:.3f}, {p.y:.3f}"])]
+        self.props.show_fields(f"Pad {pid}", fields)
 
     def edit_property(self, name, value):
         """A Properties field changed: the value goes to every selected object (one undo step)."""

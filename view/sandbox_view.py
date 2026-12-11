@@ -36,6 +36,8 @@
 #   pair: the pair stays) and emits
 #   `segment_menu(key, segment index, global position)`: the window shows
 #   the Layer menu;
+# - a click on a KiCad pad (no point, no line there) picks the pad: outlined
+#   yellow, its pin and net go to Properties;
 # - Esc clears the selection. Hover: the pad and net go to `hovered`.
 
 import math
@@ -148,6 +150,8 @@ class SandboxView(QGraphicsView):
         self.index = {}                 # line key -> line index
         self.swapped_pads = set()       # pad ids ("U6.B8") whose net a local swap changed: ringed
         self.pad_colors = "net"         # "net": the netclass colors; "copper": the pad's copper layer color
+        self.picked_pad = ""            # a KiCad pad picked by a click ("U6.B8"), shown in Properties
+        self._pad_mark = None
         self._pair = []                 # the segments picked with Shift, in order (at most 2)
         self.show_copper, self.show_lines = True, True
         self.highlight = None
@@ -170,6 +174,7 @@ class SandboxView(QGraphicsView):
         """Draw the footprints `refs` (visible ones), their surrounding copper and `lines`."""
         sc = self.scene()
         sc.clear()
+        keep_pad = self.picked_pad
         self.board, self.pads = board, []
         self.copper_items, self.line_items, self.handles, self.highlight = [], [], [], None
         fps = [board.footprints[r] for r in refs if r in board.footprints]
@@ -241,6 +246,8 @@ class SandboxView(QGraphicsView):
         self._apply_copper()
         r = QRectF(box[0], box[1], box[2] - box[0], box[3] - box[1])
         sc.setSceneRect(r.adjusted(-300, -300, 300, 300))     # room to pan
+        self._pad_mark = None                   # cleared with the scene
+        self.pick_pad(keep_pad)
         self.set_lines(lines)
 
     def _swap_ring(self, f, p):
@@ -362,8 +369,23 @@ class SandboxView(QGraphicsView):
                 sc.addItem(h)
                 self.handles.append((h, k, i))
 
+    def pick_pad(self, pid):
+        """A KiCad pad picked ("U6.B8"; "" = none): outlined yellow; set_selection drops it."""
+        if self._pad_mark is not None:
+            self.scene().removeItem(self._pad_mark)
+            self._pad_mark = None
+        self.picked_pad = pid or ""
+        p = next((p for p in self.pads if f"{p.ref}.{p.number}" == pid), None) if pid else None
+        if p is not None:
+            self._pad_mark = QGraphicsPathItem(pad_path(p))
+            self._pad_mark.setPen(self._pen((255, 230, 0), 255, 2, True)); self._pad_mark.setBrush(Qt.NoBrush)
+            self._pad_mark.setZValue(Z_HIGHLIGHT)
+            self.scene().addItem(self._pad_mark)
+
     def set_selection(self, nets, objects=()):
-        """Nets and objects (objects of other nets are dropped); redraws what changed."""
+        """Nets and objects (objects of other nets are dropped); redraws what changed. A picked pad goes."""
+        if self.picked_pad:
+            self.pick_pad("")
         new = {n for n in nets if n}
         objs = set(objects)
         changed = new ^ self.selected
@@ -506,6 +528,13 @@ class SandboxView(QGraphicsView):
                 obj = ("seg", self.lines[hit[0]].key, hit[1])
             else:
                 obj = None
+                pad = None if ctrl else self.pad_at(*(lambda q: (q.x(), q.y()))(self.mapToScene(pos.toPoint())))
+                if pad is not None:                     # a click on a KiCad pad: it is picked (Properties)
+                    self.set_selection([], [])
+                    self.pick_pad(f"{pad.ref}.{pad.number}")
+                    self.net_clicked.emit("")
+                    self.selection_changed.emit()
+                    return
             self._pick(obj, ctrl)
             if ctrl or obj is None:
                 return

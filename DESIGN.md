@@ -147,6 +147,9 @@ Two parts, a splitter:
     around it. Nets only: Net, Class, Points. Different values show
     `<mixed>`; a new value goes to every selected object, one undo step.
     Objects of different kinds: only their count, no properties.
+    A click on a KiCad pad (no point, no line there) picks the pad
+    (outlined yellow): Pad, Pin name, Net (and KiCad's net when a local
+    swap changed it), Class, Part, Layers, Size, X / Y; read-only.
   - **Pad colors** (toolbar): "net colors" (the netclass colors, as
     before) or "copper colors": pads and KiCad's tracks in their copper
     layer's color (F.Cu red, B.Cu blue...); what joins several layers in

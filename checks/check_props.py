@@ -278,6 +278,23 @@ w.undo(); app.processEvents()
 dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
 check(len(dq8.mid) == 2 and dq8.seg_layers()[0] == "draft", "undo brings the points and layers back")
 
+# a click on a KiCad pad: its pin and net in Properties
+b8 = next(p for p in w.board.footprints["U6"].pads if p.number == "B8")
+v.zoom_box(b8.x - 2, b8.y - 2, b8.x + 2, b8.y + 2); app.processEvents()
+v.set_selection([], [])
+off = (b8.x + b8.sx * 0.3, b8.y)                 # inside the ball, off its center (lines end at the center)
+if v.line_at(QPointF(v.mapFromScene(QPointF(*off)))) is not None or v.handle_at(QPointF(v.mapFromScene(QPointF(*off)))):
+    off = (b8.x, b8.y + b8.sy * 0.3)
+mouse(QEvent.MouseButtonPress, *off); mouse(QEvent.MouseButtonRelease, *off)
+check(v.picked_pad == "U6.B8" and P.summary.text() == "Pad U6.B8", f"a click on a pad picks it ({v.picked_pad!r})")
+check(P.widgets["pin"].text() == "DQ14" and P.widgets["net"].text() == b8.net and "U6" in P.widgets["part"].text(),
+      f"pin name and net: {P.widgets['pin'].text()} / {P.widgets['net'].text()}")
+check(v._pad_mark is not None, "the pad is outlined")
+w.refresh(); app.processEvents()
+check(v.picked_pad == "U6.B8" and v._pad_mark is not None, "kept through a redraw")
+v._pick(("seg", k8, 0), False); app.processEvents()
+check(not v.picked_pad and v._pad_mark is None and P.summary.text() == "1 segment", "picking a segment drops the pad")
+
 # Esc clears; saved
 v.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)); app.processEvents()
 check(not v.objects and not v.selected and P.summary.text() == "Nothing selected", "Esc clears")
