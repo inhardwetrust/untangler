@@ -164,6 +164,9 @@ Two parts, a splitter:
     swap changed it), Class, Part, Layers, Size, X / Y; read-only.
   - **Active layer**: the layer picked (selected) in Work layers is drawn
     over the other copper, as in KiCad; nothing picked: the list's order.
+    The lines' segments stack the same way: picked nets over all, then
+    (in each band) the active layer, then the Work layers' order, then
+    segments without a layer; via rings over their band's segments.
   - **Left column sections** (Properties, Import scope, Nets, Net classes,
     Numbers) fold: a click on the header (arrow + title) leaves only the
     header, its room goes to the others; opened, it gets its height back

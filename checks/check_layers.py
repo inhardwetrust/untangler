@@ -178,6 +178,23 @@ check(w.view.active_layer == "" and ztop(upper) > ztop(lower), "nothing picked: 
 w._layer_picked(["Edge.Cuts"] if "Edge.Cuts" not in names else ["no-such"]); app.processEvents()
 check(w.view.active_layer == "", "a layer not in Work layers: no active layer")
 
+# the lines' segments stack the same way: a picked net on top, then the active layer, then the list
+w.add_nets(["/DDR3_DQ8", "/DDR3_DQ0"]); app.processEvents()
+la = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+lb = next(l for l in w.lines if l.net == "/DDR3_DQ0")
+w.change_paths([(la.a, la.b, [], [upper]), (lb.a, lb.b, [], [lower])]); app.processEvents()
+w.view.set_selection([], []); w._layer_picked([]); app.processEvents()
+def zline(net):
+    k = next(k for k, l in enumerate(w.view.lines) if l.net == net)
+    return max(it.zValue() for it in w.view.line_items[k].items if isinstance(it, QGraphicsLineItem))
+from PySide6.QtWidgets import QGraphicsLineItem    # noqa: E402
+check(zline("/DDR3_DQ8") > zline("/DDR3_DQ0"), f"lines by the list: {upper} segment over {lower}")
+w._layer_picked([lower]); app.processEvents()
+check(zline("/DDR3_DQ0") > zline("/DDR3_DQ8"), f"{lower} active: its segment on top")
+w.view.set_selection(["/DDR3_DQ8"], []); w.view.set_lines(w.view.lines); app.processEvents()
+check(zline("/DDR3_DQ8") > zline("/DDR3_DQ0"), "a picked net over the active layer")
+w.view.set_selection([], []); w.view.set_lines(w.view.lines); w._layer_picked([]); app.processEvents()
+
 w.close()
 shutil.rmtree(tmp, ignore_errors=True)
 print("OK" if not fails else f"{len(fails)} FAILED")

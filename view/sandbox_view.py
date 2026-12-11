@@ -153,6 +153,7 @@ class SandboxView(QGraphicsView):
         self.objects = set()            # ("seg" | "pt", line key, index) of the selected nets' lines
         self.layer_colors = {}          # layer name -> (r, g, b): the outline of a segment on it
         self.shown_layers = None        # layers whose outlines are drawn (Work layers, eye open); None = all
+        self.layer_order = []           # Work layers, top of the list first: how segments stack
         self.index = {}                 # line key -> line index
         self.swapped_pads = set()       # pad ids ("U6.B8") whose net a local swap changed: ringed
         self.pad_colors = "net"         # "net": the netclass colors; "copper": the pad's copper layer color
@@ -338,19 +339,20 @@ class SandboxView(QGraphicsView):
         col = (self.board.color_of(l.net) if self.board else None) or LINE_DEFAULT
         sel = l.net in self.selected
         w = 3 if sel else 0
-        z = Z_SELECTED if sel else Z_LINE
+        z = Z_SELECTED if sel else Z_LINE              # picked nets over all; inside each band: by layer
         pen = self._pen(col, 255, w, True)
         out = []
         layers = l.seg_layers()
         for s, (x0, y0, x1, y1) in enumerate(l.segments()):
             lay = layers[s]
+            zs = z + self.layer_rank(lay)
             if lay and (self.shown_layers is None or lay in self.shown_layers):   # the layer's outline, under the line
                 o = QGraphicsLineItem(x0, y0, x1, y1)
                 o.setPen(self._pen(self.layer_colors.get(lay, (160, 160, 160)), 230, max(w, 1) + 2 * OUTLINE_PX, True))
-                o.setZValue(z - 0.5)
+                o.setZValue(zs - 0.005)
                 out.append(o)
             item = QGraphicsLineItem(x0, y0, x1, y1)
-            item.setPen(pen); item.setZValue(z)
+            item.setPen(pen); item.setZValue(zs)
             out.append(item)
             if ("seg", l.key, s) in self.objects:       # picked: a yellow line on top
                 h = QGraphicsLineItem(x0, y0, x1, y1)
@@ -358,7 +360,7 @@ class SandboxView(QGraphicsView):
                 out.append(h)
         for idx, ((x, y), kind) in enumerate(zip(l.points(), l.point_kinds())):
             if kind.endswith("via"):                    # a ring where the layer changes: half in each layer's color
-                out += self._via_mark(x, y, idx, l, layers, z)
+                out += self._via_mark(x, y, idx, l, layers, z + 0.45)
         for it in out:
             it.setVisible(self.show_lines)
             self.scene().addItem(it)
@@ -381,7 +383,7 @@ class SandboxView(QGraphicsView):
             path.arcTo(QRectF(x - r, y - r, 2 * r, 2 * r), 90 + 180 * half, 180)
             it = QGraphicsPathItem(path)
             it.setPen(self._pen(self._layer_rgb(lay) if lay else (255, 255, 255), 255, 3, True))
-            it.setBrush(Qt.NoBrush); it.setZValue(z + 0.2)
+            it.setBrush(Qt.NoBrush); it.setZValue(z)
             out.append(it)
         return out
 
@@ -475,9 +477,21 @@ class SandboxView(QGraphicsView):
             if order is not None and shown:           # between Z_COPPER_B and Z_VIA, the top of the list highest
                 it.setZValue(Z_COPPER_B + (len(order) - rank[layer]) / (len(order) + 1) * (Z_VIA - Z_COPPER_B))
 
+    def layer_rank(self, lay):
+        """Where a segment on `lay` stacks inside its band (0..0.4): the active layer highest, then the
+        Work layers' order (top of the list higher), a segment without a layer lowest."""
+        order = [n for n in self.layer_order if n != self.active_layer]
+        if self.active_layer:
+            order.insert(0, self.active_layer)
+        if lay not in order:
+            return 0.0
+        n = len(order)
+        return 0.02 + 0.38 * (n - order.index(lay)) / n
+
     def set_active_layer(self, name):
         self.active_layer = name or ""
         self._apply_copper()
+        self.set_lines(self.lines)
 
     def set_lines_visible(self, on):
         self.show_lines = bool(on)

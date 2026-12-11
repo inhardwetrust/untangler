@@ -957,6 +957,7 @@ class MainWindow(QMainWindow):
         self.view.copper_layers = ses.copper_shown()
         self.view.layer_colors = self.layer_colors()
         self.view.shown_layers = set(ses.layers_shown())
+        self.view.layer_order = [x.ref for x in ses.layers]
         if board:
             self.view.build(board, self._refs(), self.lines, ses.margin)
         if fit:
@@ -1051,6 +1052,7 @@ class MainWindow(QMainWindow):
         self.view.set_copper_layers(self.session.copper_shown())
         self.view.layer_colors = self.layer_colors()
         self.view.shown_layers = set(self.session.layers_shown())
+        self.view.layer_order = [x.ref for x in self.session.layers]
         self.view.set_lines(self.lines)                 # outlines in the layers' colors, hidden layers without
         self.update_props()                             # the Layer choices
 
