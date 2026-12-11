@@ -467,10 +467,21 @@ class MainWindow(QMainWindow):
         group = self.view.segments_picked()
         if group and ("seg", key, s) in group and not pair:    # several segments of one net
             l = self.view.lines[k]
-            menu.addAction(f"{l.net}: {len(group)} segments").setEnabled(False)
-            menu.addAction("their layer: in Properties").setEnabled(False)
-            menu.addSeparator()
-            menu.addAction(f"Clear net {l.net}", lambda: self.clear_net(l.net))
+            v = self.view
+            cur = {v.lines[v.index[o[1]]].seg_layers()[o[2]] for o in group}
+            gnets = {v.lines[v.index[o[1]]].net for o in group}
+            what = f"{l.net}: {len(group)} segments" if len(gnets) == 1 else f"{len(group)} segments of {len(gnets)} nets"
+            menu.addAction(what + ("  (layers: mixed)" if len(cur) > 1 else "")).setEnabled(False)
+            menu.addSection("Layer (all of them)")
+            for value, text in self.layer_choices(sorted(cur)):
+                act = menu.addAction(text)
+                act.setCheckable(True); act.setChecked(cur == {value})
+                if value:
+                    act.setIcon(swatch_icon(self._layer_color(value)))
+                act.triggered.connect(lambda _=False, value=value: self.edit_property("layer", value))
+            if len(gnets) == 1:
+                menu.addSeparator()
+                menu.addAction(f"Clear net {l.net}", lambda: self.clear_net(l.net))
             return menu
         if ("seg", key, s) in pair:
             v = self.view

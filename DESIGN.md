@@ -114,8 +114,8 @@ Two parts, a splitter:
   - **Schematic swaps.** Shift+click adds segments: any number, of at most
     two nets (a third net drops the net picked longest ago; a plain click
     before counts as the first; Shift+click on a picked one takes it away).
-    Segments of one net only: their menu has Clear net, the layer goes in
-    Properties. Segments of two nets (one line each) are a swap's pair. A right click on the pair offers, per
+    Segments of one net only: their menu sets the layer of all of them
+    (checked when they share it) and has Clear net. Segments of two nets (one line each) are a swap's pair. A right click on the pair offers, per
     part both lines end on, "Swap at U6: B8 <-> D7" (no layer items there).
     Each swap also comes as "... and reset": the swap, then both nets
     straight (no points, no layers): their old points were drawn to the
