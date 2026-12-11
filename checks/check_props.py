@@ -120,8 +120,20 @@ v.set_selection(["/DDR3_DQ8"], [("seg", k8, 1)]); w.update_props()
 w.edit_property("layer", "B.Cu"); app.processEvents()
 dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
 check(dq8.point_kinds() == ["pad", "via", "pad via"], f"F.Cu | B.Cu: the point is a via, the end on the F.Cu pad too: {dq8.point_kinds()}")
-rings = [it for it in v.line_items[v.index[k8]].items if it.__class__.__name__ == "QGraphicsEllipseItem"]
-check(len(rings) == 2, f"two via rings drawn ({len(rings)})")
+halves = [it for it in v.line_items[v.index[k8]].items if it.__class__.__name__ == "QGraphicsPathItem"]
+cols = sorted({(h.pen().color().red(), h.pen().color().green(), h.pen().color().blue()) for h in halves})
+check(len(halves) == 4 and cols == [(77, 127, 196), (200, 52, 52)],
+      f"two via rings, each half red (F.Cu) and half blue (B.Cu): {len(halves)} halves {cols}")
+
+# copper colors: a KiCad via in slices, one per copper layer
+w.pad_mode.setCurrentIndex(w.pad_mode.findData("copper")); app.processEvents()
+vias = [it for it in v.copper_items if it.data(0) == "via"]
+vcols = {(it.brush().color().red(), it.brush().color().green(), it.brush().color().blue()) for it in vias}
+check(vias and all(it.__class__.__name__ == "QGraphicsPathItem" for it in vias) and len(vcols) == 4,
+      f"copper colors: KiCad vias in four slices ({len(vcols)} colors)")
+w.pad_mode.setCurrentIndex(w.pad_mode.findData("net")); app.processEvents()
+check(all(it.__class__.__name__ == "QGraphicsEllipseItem" for it in v.copper_items if it.data(0) == "via"),
+      "net colors: vias grey rings again")
 w.undo(); app.processEvents()
 dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
 check(dq8.seg_layers() == ["F.Cu", "F.Cu"], "undo: back to F.Cu")

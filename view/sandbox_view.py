@@ -92,6 +92,21 @@ def pad_path(p):
     return t.map(path)
 
 
+def pie_path(x, y, r, n, i, hole=0.0):
+    """Slice i of n of a disc at (x, y) (a ring when hole > 0), starting at the top, clockwise on screen."""
+    path = QPainterPath()
+    rect = QRectF(x - r, y - r, 2 * r, 2 * r)
+    start, span = 90 - 360 * i / n, -360 / n
+    path.moveTo(x, y)
+    path.arcTo(rect, start, span)
+    path.closeSubpath()
+    if hole > 0:
+        h = QPainterPath()
+        h.addEllipse(QPointF(x, y), hole, hole)
+        path = path.subtracted(h)
+    return path
+
+
 def _seg_dist(px, py, x0, y0, x1, y1):
     dx, dy = x1 - x0, y1 - y0
     L2 = dx * dx + dy * dy
@@ -169,15 +184,24 @@ class SandboxView(QGraphicsView):
         # only what is in the exposed area (big merged paths were ~300 ms a frame).
         pen = self._pen
         for t in tracks:
-            col = board.color_of(t.net) or LAYER_COLORS.get(t.layer, OTHER_COPPER)
+            col = self._layer_rgb(t.layer) if self.pad_colors == "copper" else \
+                board.color_of(t.net) or LAYER_COLORS.get(t.layer, OTHER_COPPER)
             top = t.layer == "F.Cu"
             item = QGraphicsLineItem(t.x0, t.y0, t.x1, t.y1)
             item.setPen(pen(col, 200 if top else 130, t.width))
             item.setZValue(Z_COPPER_F if top else Z_COPPER_B)
             item.setData(0, t.layer)
             sc.addItem(item); self.copper_items.append(item)
-        for v in vias:                          # a ring: pen on a circle, no path booleans
-            r = v.d * 3 / 8
+        stack = [L.name for L in board.layers if L.kind == "copper"] or ["F.Cu", "B.Cu"]
+        for v in vias:
+            if self.pad_colors == "copper":     # a ring in slices: one per copper layer it joins
+                for i, lay in enumerate(stack):
+                    item = QGraphicsPathItem(pie_path(v.x, v.y, v.d / 2, len(stack), i, v.d / 4))
+                    item.setPen(Qt.NoPen); item.setBrush(QBrush(_qc(self._layer_rgb(lay), 230)))
+                    item.setZValue(Z_VIA); item.setData(0, "via")
+                    sc.addItem(item); self.copper_items.append(item)
+                continue
+            r = v.d * 3 / 8                     # a ring: pen on a circle, no path booleans
             item = QGraphicsEllipseItem(v.x - r, v.y - r, 2 * r, 2 * r)
             item.setPen(pen(VIA_COLOR, 220, v.d / 4)); item.setBrush(Qt.NoBrush); item.setZValue(Z_VIA)
             item.setData(0, "via")
@@ -186,6 +210,16 @@ class SandboxView(QGraphicsView):
         for f in fps:
             for p in f.pads:
                 self.pads.append(p)
+                if self.pad_colors == "copper" and len(p.layers) > 1:     # on several layers: slices
+                    shape = pad_path(p)
+                    r = max(p.sx, p.sy)
+                    for i, lay in enumerate(p.layers):
+                        item = QGraphicsPathItem(shape.intersected(pie_path(p.x, p.y, r, len(p.layers), i)))
+                        item.setPen(Qt.NoPen); item.setBrush(QBrush(_qc(self._layer_rgb(lay), 230)))
+                        item.setZValue(Z_PAD)
+                        sc.addItem(item)
+                    self._swap_ring(f, p)
+                    continue
                 col = self.pad_color(p, board)
                 if col not in brushes:
                     brushes[col] = QBrush(_qc(col, 230))
@@ -196,12 +230,7 @@ class SandboxView(QGraphicsView):
                     item = QGraphicsPathItem(pad_path(p))
                 item.setPen(Qt.NoPen); item.setBrush(brushes[col]); item.setZValue(Z_PAD)
                 sc.addItem(item)
-                if f"{f.ref}.{p.number}" in self.swapped_pads:      # a local swap: an orange ring
-                    r = max(p.sx, p.sy) / 2 + 0.08
-                    ring = QGraphicsEllipseItem(p.x - r, p.y - r, 2 * r, 2 * r)
-                    ring.setPen(self._pen(SWAPPED, 255, 2, True)); ring.setBrush(Qt.NoBrush)
-                    ring.setZValue(Z_PAD + 0.1)
-                    sc.addItem(ring)
+                self._swap_ring(f, p)
         for f in fps:
             x0, y0, _, _ = f.bbox()
             label = QGraphicsSimpleTextItem(f.ref)
@@ -213,6 +242,17 @@ class SandboxView(QGraphicsView):
         r = QRectF(box[0], box[1], box[2] - box[0], box[3] - box[1])
         sc.setSceneRect(r.adjusted(-300, -300, 300, 300))     # room to pan
         self.set_lines(lines)
+
+    def _swap_ring(self, f, p):
+        if f"{f.ref}.{p.number}" in self.swapped_pads:      # a local swap: an orange ring
+            r = max(p.sx, p.sy) / 2 + 0.08
+            ring = QGraphicsEllipseItem(p.x - r, p.y - r, 2 * r, 2 * r)
+            ring.setPen(self._pen(SWAPPED, 255, 2, True)); ring.setBrush(Qt.NoBrush)
+            ring.setZValue(Z_PAD + 0.1)
+            self.scene().addItem(ring)
+
+    def _layer_rgb(self, layer):
+        return self.layer_colors.get(layer) or LAYER_COLORS.get(layer, OTHER_COPPER)
 
     def pad_color(self, p, board):
         if self.pad_colors == "copper":
@@ -265,17 +305,34 @@ class SandboxView(QGraphicsView):
                 h = QGraphicsLineItem(x0, y0, x1, y1)
                 h.setPen(self._pen((255, 230, 0), 255, 3, True)); h.setZValue(Z_HIGHLIGHT)
                 out.append(h)
-        for (x, y), kind in zip(l.points(), l.point_kinds()):
-            if kind.endswith("via"):                    # a ring where the layer changes
-                r = VIA_MARK_R
-                v = QGraphicsEllipseItem(x - r, y - r, 2 * r, 2 * r)
-                v.setPen(self._pen((255, 255, 255), 255, 2, True)); v.setBrush(Qt.NoBrush)
-                v.setZValue(z + 0.2)
-                out.append(v)
+        for idx, ((x, y), kind) in enumerate(zip(l.points(), l.point_kinds())):
+            if kind.endswith("via"):                    # a ring where the layer changes: half in each layer's color
+                out += self._via_mark(x, y, idx, l, layers, z)
         for it in out:
             it.setVisible(self.show_lines)
             self.scene().addItem(it)
         return _Group(out)
+
+    def _via_mark(self, x, y, idx, l, layers, z):
+        """The ring of a via point: two halves, the layers before / after it (at a pad: the pad's, the segment's)."""
+        last = len(l.mid) + 1
+        if idx == 0:
+            two = (l.a_layers[0] if l.a_layers else "", layers[0])
+        elif idx == last:
+            two = (layers[-1], l.b_layers[0] if l.b_layers else "")
+        else:
+            two = (layers[idx - 1], layers[idx])
+        out = []
+        r = VIA_MARK_R
+        for half, lay in enumerate(two):
+            path = QPainterPath()
+            path.arcMoveTo(QRectF(x - r, y - r, 2 * r, 2 * r), 90 + 180 * half)
+            path.arcTo(QRectF(x - r, y - r, 2 * r, 2 * r), 90 + 180 * half, 180)
+            it = QGraphicsPathItem(path)
+            it.setPen(self._pen(self._layer_rgb(lay) if lay else (255, 255, 255), 255, 3, True))
+            it.setBrush(Qt.NoBrush); it.setZValue(z + 0.2)
+            out.append(it)
+        return out
 
     def _redraw_line(self, k):
         for it in self.line_items[k].items:
