@@ -66,6 +66,20 @@ check(v_.pad_texts and far < len(v_.pad_texts) // 4 and "B8" in texts and "DDR3_
 check(not any(t.text().startswith("unconnected-") for t, _, _ in v_.pad_texts), "no text for unconnected pads")
 w.act_pad_text.setChecked(False); app.processEvents()
 check(not any(t.isVisible() for t, _, _ in v_.pad_texts), "Pad text off: all hidden")
+# left column sections: fold / open; the room goes to the others and comes back
+sec = {x.title: x for x in w.sections}
+app.processEvents()
+before = w.left.sizes()
+sec["Numbers"].header.click(); app.processEvents()
+after = w.left.sizes()
+check(not sec["Numbers"].is_open() and not w.numbers.isVisible() and after[4] <= sec["Numbers"].folded_height() + 2
+      and sum(after) == sum(before), f"Numbers folded: {before} -> {after}")
+sec["Numbers"].header.click(); app.processEvents()
+back = w.left.sizes()
+check(sec["Numbers"].is_open() and abs(back[4] - before[4]) <= 2, f"opened: its height back ({before[4]} -> {back[4]})")
+sec["Net classes (lines)"].header.click(); app.processEvents()
+check(not sec["Net classes (lines)"].is_open(), "Net classes folded (stays folded for the reopen)")
+want_left = w.left.sizes()
 w.act_copper.setChecked(False)
 w.pad_mode.setCurrentIndex(w.pad_mode.findData("copper")); app.processEvents()
 from view.sandbox_view import THROUGH_PAD   # noqa: E402
@@ -94,6 +108,9 @@ check(w.scope.filter.text() == "U" and w.netpick.filter.text() == "DQ", "filters
 check(not w.act_copper.isChecked() and w.act_lines.isChecked() and not w.view.show_copper, "toggles")
 check(w.pad_mode.currentData() == "copper" and w.view.pad_colors == "copper", "pad colors mode kept")
 check(not w.act_pad_text.isChecked() and not any(t.isVisible() for t, _, _ in w.view.pad_texts), "Pad text off kept")
+sec = {x.title: x for x in w.sections}
+check(not sec["Net classes (lines)"].is_open() and sec["Numbers"].is_open() and not w.classes.isVisible(),
+      "folded sections kept")
 check(w.view.selected == {"/DDR3_DQ8"}, f"selected net {w.view.selected!r}")
 check(close_box(w.view.visible_box(), want_box), f"camera {w.view.visible_box()} ~ {want_box}")
 

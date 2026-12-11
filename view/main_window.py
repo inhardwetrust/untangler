@@ -37,6 +37,7 @@ from model.swaps import apply_swaps, final_nets, rekey_paths
 from view.sandbox_view import LINE_DEFAULT, SandboxView
 from model.board import natural_key
 from view.layers_panel import LayersPanel
+from view.section import Section
 from view.properties import MIXED as MIXED_NETS, Field, PropertiesPanel
 from view.scope_tree import swatch_icon, Entry, FolderPicker
 
@@ -109,11 +110,16 @@ class MainWindow(QMainWindow):
         left = self.left = QSplitter(Qt.Vertical)
         self.props = PropertiesPanel()
         self.props.edited.connect(self.edit_property)
-        left.addWidget(self._titled("Properties", self.props))
-        left.addWidget(self.scope)
-        left.addWidget(self.netpick)
-        left.addWidget(self._titled("Net classes (lines)", self.classes))
-        left.addWidget(self._titled("Numbers", self.numbers))
+        self.scope.tree.setHeaderLabels(["Name", ""])
+        self.netpick.tree.setHeaderLabels(["Name", ""])
+        self.sections = [Section("Properties", self.props), Section("Import scope", self.scope),
+                         Section("Nets", self.netpick), Section("Net classes (lines)", self.classes),
+                         Section("Numbers", self.numbers)]
+        self.section_sizes = {}                 # title -> height before it was folded
+        for i, sec in enumerate(self.sections):
+            left.addWidget(sec)
+            left.setCollapsible(i, False)
+            sec.toggled.connect(lambda on, i=i: self._section_toggled(i, on))
         left.setSizes([170, 240, 280, 130, 170])
         self.view = SandboxView()
         self.view.hovered.connect(lambda t: self.statusBar().showMessage(t))
@@ -190,11 +196,22 @@ class MainWindow(QMainWindow):
             self._title()
             self.statusBar().showMessage("File > Open Project... to start")
 
-    @staticmethod
-    def _titled(title, widget):
-        box = QWidget(); lay = QVBoxLayout(box); lay.setContentsMargins(0, 4, 0, 0)
-        lay.addWidget(QLabel(f"<b>{title}</b>")); lay.addWidget(widget)
-        return box
+    def _section_toggled(self, i, on):
+        """A section folded: its height kept, its room to the others; opened: the height back,
+        taken from the tallest open section."""
+        sizes = self.left.sizes()
+        sec = self.sections[i]
+        if not on:
+            self.section_sizes[sec.title] = max(sizes[i], 60)
+            return                              # the splitter shares the room out itself
+        want = self.section_sizes.get(sec.title, 150)
+        others = [j for j, s in enumerate(self.sections) if j != i and s.is_open()]
+        if others:
+            j = max(others, key=lambda j: sizes[j])
+            give = min(want - sizes[i], max(sizes[j] - 60, 0))
+            sizes[j] -= give
+            sizes[i] += give
+            self.left.setSizes(sizes)
 
     def _title(self):
         name = os.path.splitext(os.path.basename(self.project))[0] if self.project else "no project"
@@ -1135,6 +1152,8 @@ class MainWindow(QMainWindow):
                 "window": {"x": g.x(), "y": g.y(), "width": g.width(), "height": g.height(),
                            "maximized": self.isMaximized()},
                 "splitter": self.splitter.sizes(), "left_splitter": self.left.sizes(),
+                "sections": {s.title: {"open": s.is_open(), "size": self.section_sizes.get(s.title)}
+                             for s in self.sections},
                 "folded": {"scope": self.scope.folded(), "nets": self.netpick.folded(),
                            "layers": self.layerpick.folded()},
                 "layers_panel_open": self.layers.is_open,
@@ -1170,6 +1189,14 @@ class MainWindow(QMainWindow):
                     self.setWindowState(self.windowState() | Qt.WindowMaximized)
             except (KeyError, TypeError, ValueError):
                 pass
+        secs = d.get("sections") if isinstance(d.get("sections"), dict) else {}
+        for sec in self.sections:
+            st = secs.get(sec.title)
+            if isinstance(st, dict):
+                if isinstance(st.get("size"), int):
+                    self.section_sizes[sec.title] = st["size"]
+                if isinstance(st.get("open"), bool):
+                    sec.set_open(st["open"], emit=False)
         for splitter, key, n in ((self.splitter, "splitter", 2), (self.left, "left_splitter", 5)):
             sizes = ints(d.get(key), n)
             if sizes and len(sizes) == n:

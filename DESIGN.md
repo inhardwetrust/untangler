@@ -162,6 +162,10 @@ Two parts, a splitter:
     A click on a KiCad pad (no point, no line there) picks the pad
     (outlined yellow): Pad, Pin name, Net (and KiCad's net when a local
     swap changed it), Class, Part, Layers, Size, X / Y; read-only.
+  - **Left column sections** (Properties, Import scope, Nets, Net classes,
+    Numbers) fold: a click on the header (arrow + title) leaves only the
+    header, its room goes to the others; opened, it gets its height back
+    (from the tallest open one). Open / folded and the heights: ui.json.
   - **Pad text** (toolbar switch, kept in ui.json): as in KiCad, each pad
     shows its number and under it its net (the part after the last "/";
     none for "unconnected-..."), fitted into the pad, dark on light pads.
