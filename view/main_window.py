@@ -119,6 +119,7 @@ class MainWindow(QMainWindow):
         self.view.hovered.connect(lambda t: self.statusBar().showMessage(t))
         self.view.selection_changed.connect(self._view_selection)
         self.view.segment_menu.connect(self.show_segment_menu)
+        self.view.pad_menu.connect(lambda pid, gpos: self.pad_menu(pid).exec(gpos))
         self.view.path_changed.connect(self.change_path)
         self.layers = LayersPanel(self.view)
         self.view.overlays.append(self.layers)
@@ -557,6 +558,50 @@ class MainWindow(QMainWindow):
         if edits:
             self.change_paths(edits)        # picked objects that no longer exist drop out of the selection
             self.statusBar().showMessage(f"{net}: {len(edits)} line{'s' if len(edits) > 1 else ''} straight again")
+
+    def pad_menu(self, pid):
+        """A KiCad pad's menu: its net into the Nets sandbox (root or a subfolder), moved, or taken out."""
+        menu = QMenu(self)
+        ref, num = pid.split(".", 1)
+        fp = self.board.footprints.get(ref) if self.board else None
+        p = next((x for x in fp.pads if x.number == num), None) if fp else None
+        net = p.net if p is not None else ""
+        menu.addAction(f"{pid}  {net or '(no net)'}").setEnabled(False)
+        if not net or net.startswith("unconnected-"):
+            return menu
+        where = next((n.folder for n in self.session.nets if n.ref == net), None)    # None: not in the sandbox
+        folders = self.session.folder_names()
+        menu.addSeparator()
+        if where is None:
+            menu.addAction(f"Add {net} to Sandbox", lambda: self.add_nets([net]))
+            sub = menu.addMenu("Add to folder")
+            for f in folders:
+                sub.addAction(f, lambda f=f: self.add_nets([net], f))
+            if folders:
+                sub.addSeparator()
+            sub.addAction("New folder\u2026", lambda: self._new_folder_with(net))
+        else:
+            menu.addAction(f"{net}: in Sandbox" + (f" / {where}" if where else "")).setEnabled(False)
+            sub = menu.addMenu("Move to")
+            sub.addAction("Sandbox (root)", lambda: self.move_nets([net], "")).setEnabled(bool(where))
+            for f in folders:
+                sub.addAction(f, lambda f=f: self.move_nets([net], f)).setEnabled(f != where)
+            sub.addSeparator()
+            sub.addAction("New folder\u2026", lambda: self.new_folder([net]))
+            menu.addAction("Remove from Sandbox", lambda: self.remove_nets([net]))
+        return menu
+
+    def _new_folder_with(self, net):
+        """A new subfolder, and `net` (not in the sandbox yet) added into it."""
+        name = self.ask_text("New folder", "Folder name:")
+        if name is None:
+            return
+        err = self.session.add_net_folder(name)
+        if err:
+            self.statusBar().showMessage(f"no folder: {err}")
+            return
+        self.session.net_folder.add([net], name.strip())
+        self._changed()
 
     def show_segment_menu(self, key, s, gpos):
         self.segment_menu(key, s).exec(gpos)

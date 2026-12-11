@@ -125,6 +125,7 @@ class SandboxView(QGraphicsView):
     net_clicked = Signal(str)           # a click selected this net ("" = none)
     selection_changed = Signal()        # nets or objects changed by the mouse / keys
     segment_menu = Signal(str, int, QPoint)   # a right click on a segment: line key, segment, global pos
+    pad_menu = Signal(str, QPoint)            # a right click on a KiCad pad (no line there): "U6.B8", global pos
     path_changed = Signal(str, str, list, list)   # a, b, the points from a, the segment layers from a
 
     def __init__(self, parent=None):
@@ -595,9 +596,20 @@ class SandboxView(QGraphicsView):
         super().mousePressEvent(event)
 
     def right_click(self, pos):
-        """A right click (not a pan) at a pixel position: on a segment, pick it alone and ask for its menu."""
+        """A right click (not a pan) at a pixel position: on a segment, pick it alone and ask for its menu;
+        else on a KiCad pad, pick the pad and ask for its menu."""
         hit = self.line_at(pos)
         if hit is None:
+            q = self.mapToScene(pos.toPoint())
+            pad = self.pad_at(q.x(), q.y())
+            if pad is not None:
+                pid = f"{pad.ref}.{pad.number}"
+                if self.picked_pad != pid:
+                    self.set_selection([], [])
+                    self.pick_pad(pid)
+                    self.net_clicked.emit("")
+                    self.selection_changed.emit()
+                self.pad_menu.emit(pid, self.viewport().mapToGlobal(pos.toPoint()))
             return
         k, s = hit
         l = self.lines[k]

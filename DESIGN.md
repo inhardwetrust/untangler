@@ -153,6 +153,10 @@ Two parts, a splitter:
     segment's layer); several nets add a row each (By net, in %), Vias
     mixed when they differ; picked segments / points show the same for
     their net (Net length, Net by layer, Net vias).
+    A right click on a KiCad pad picks it and opens its menu: its net
+    into the Nets sandbox (root, a subfolder, or a new subfolder), or, when
+    it is there already, where it is, Move to (root / folder / new folder)
+    and Remove from Sandbox.
     A click on a KiCad pad (no point, no line there) picks the pad
     (outlined yellow): Pad, Pin name, Net (and KiCad's net when a local
     swap changed it), Class, Part, Layers, Size, X / Y; read-only.

@@ -118,6 +118,42 @@ check(not w.netpick.folders["byte zero"].isExpanded() and w.netpick.folders["byt
 w.netpick.delete_folder_requested.emit("byte 1")
 check(w.session.folder_names() == ["byte zero"] and all(n.folder == "" for n in w.session.nets if n.ref in byte1)
       and all(w.session.net_folder.has(n) for n in byte1), "delete folder: nets back in the Sandbox root")
+# a right click on a KiCad pad: its net into the sandbox / a subfolder
+w.session.net_folder.remove(["/DDR3_DQ14"]); w._changed(); app.processEvents()
+folders = w.session.folder_names()
+if not folders:
+    w.session.add_net_folder("byte1"); w._changed(); folders = w.session.folder_names()
+m = w.pad_menu("U6.B8")
+texts = [a.text() for a in m.actions()]
+check(texts[0].startswith("U6.B8") and "/DDR3_DQ14" in texts[0] and "Add /DDR3_DQ14 to Sandbox" in texts,
+      f"pad menu: {texts}")
+sub = next(a.menu() for a in m.actions() if a.text() == "Add to folder")
+next(a for a in sub.actions() if a.text() == folders[0]).trigger(); app.processEvents()
+check(any(n.ref == "/DDR3_DQ14" and n.folder == folders[0] for n in w.session.nets), "added into the subfolder")
+m = w.pad_menu("U6.B8")
+check(any(a.text() == f"/DDR3_DQ14: in Sandbox / {folders[0]}" for a in m.actions()), "the menu says where it is")
+mv = next(a.menu() for a in m.actions() if a.text() == "Move to")
+next(a for a in mv.actions() if a.text() == "Sandbox (root)").trigger(); app.processEvents()
+check(any(n.ref == "/DDR3_DQ14" and n.folder == "" for n in w.session.nets), "moved to the root")
+next(a for a in w.pad_menu("U6.B8").actions() if a.text() == "Remove from Sandbox").trigger(); app.processEvents()
+check(not any(n.ref == "/DDR3_DQ14" for n in w.session.nets), "removed")
+w.ask_text = lambda *a, **k: "from_pad"
+sub = next(a.menu() for a in w.pad_menu("U6.B8").actions() if a.text() == "Add to folder")
+next(a for a in sub.actions() if a.text().startswith("New folder")).trigger(); app.processEvents()
+check("from_pad" in w.session.folder_names() and any(n.ref == "/DDR3_DQ14" and n.folder == "from_pad"
+                                                     for n in w.session.nets), "New folder: made, the net in it")
+
+# the right click itself: on a pad (off its center, no line there) picks it and asks for the pad menu
+from PySide6.QtCore import QPointF as _QP    # noqa: E402
+got = []
+w.view.pad_menu.disconnect()
+w.view.pad_menu.connect(lambda pid, gp: got.append(pid))
+w.remove_nets(["/DDR3_DQ14"]); app.processEvents()
+b8 = next(p for p in w.board.footprints["U6"].pads if p.number == "B8")
+w.view.zoom_box(b8.x - 1.5, b8.y - 1.5, b8.x + 1.5, b8.y + 1.5); app.processEvents()
+w.view.right_click(_QP(w.view.mapFromScene(_QP(b8.x, b8.y + b8.sy * 0.3))))
+check(got == ["U6.B8"] and w.view.picked_pad == "U6.B8", f"right click on the pad: its menu ({got})")
+
 w.close()
 shutil.rmtree(tmp, ignore_errors=True)
 print("OK" if not fails else f"{len(fails)} FAILED")
