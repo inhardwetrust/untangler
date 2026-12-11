@@ -469,11 +469,8 @@ class MainWindow(QMainWindow):
                 menu.addSection("Schematic swap (local)")
                 for text, p, q in choices:
                     menu.addAction(text, lambda p=p, q=q: self.do_swap(p, q))
-                if len(choices) == 2:                       # both lines run between the same two parts
-                    both = [(p, q) for _, p, q in choices]
-                    full = menu.addAction("Full swap: both ends, the nets reset",
-                                          lambda both=both: self.do_full_swap(both))
-                    full.setToolTip("the two nets change places at both parts; their points and layers go")
+                    r = menu.addAction(text + " and reset", lambda p=p, q=q: self.do_swap(p, q, reset=True))
+                    r.setToolTip("the swap, then both nets straight: no points, no layers")
             return menu
         l = self.view.lines[k]
         cur = l.seg_layers()[s]
@@ -688,31 +685,10 @@ class MainWindow(QMainWindow):
         self._swaps_changed()
         self.statusBar().showMessage(f"{len(swaps)} local swap(s) discarded: KiCad's nets again")
 
-    def do_full_swap(self, swaps):
-        """Both ends of two lines swapped (the nets change places) and both nets reset:
-        their lines straight, no points, no layers. One undo step."""
-        v = self.view
-        nets = {v.lines[v.index[o[1]]].net for o in v.pair()}
-        self.undo_stack.append(self._snap())
-        self.redo_stack.clear()
-        for p, q in swaps:
-            self.session.swaps.append((p, q))
-            self.session.paths = rekey_paths(self.session.paths, p, q)
-        pads = {e for pq in swaps for e in pq}
-        for key in [k for k in self.session.paths if set(k.split("|")) & pads]:
-            del self.session.paths[key]                 # the lines of the two nets: straight again
-        self._apply_local_swaps()
-        for l in self.lines:                            # and any other line of the two nets
-            if l.net in nets:
-                self.session.paths.pop(l.key, None)
-        keep = [o for o in v._pair]
-        v.objects, v._pair = {(k, key, 0) for k, key, _ in keep}, [(k, key, 0) for k, key, _ in keep]
-        self._swaps_changed()
-        self.statusBar().showMessage("full swap: " + ", ".join(f"{p} \u2194 {q}" for p, q in swaps)
-                                     + " (local; the two nets reset)")
-
-    def do_swap(self, p, q):
-        """A local swap of pads p and q (one undo step): their nets exchanged, the lines keep their points."""
+    def do_swap(self, p, q, reset=False):
+        """A local swap of pads p and q (one undo step): their nets exchanged, the lines keep their points;
+        with reset the two nets' lines go straight instead (no points, no layers)."""
+        nets = {self.view.lines[self.view.index[o[1]]].net for o in self.view.pair()} if reset else set()
         self.undo_stack.append(self._snap())
         self.redo_stack.clear()
         v = self.view
@@ -724,9 +700,17 @@ class MainWindow(QMainWindow):
         pair = [(k, "|".join(sorted(swap.get(e, e) for e in key.split("|"))), i) for k, key, i in v._pair]
         self.session.swaps.append((p, q))
         self.session.paths = rekey_paths(self.session.paths, p, q)
+        if reset:
+            for l in self.lines:                        # the old lines of the two nets ...
+                if l.net in nets:
+                    for key in (l.key, "|".join(sorted(swap.get(e, e) for e in (l.a, l.b)))):
+                        self.session.paths.pop(key, None)       # ... and where the swap moved them
+            new_objs = {(k, key, 0) for k, key, _ in new_objs}
+            pair = [(k, key, 0) for k, key, _ in pair]
         v.objects, v._pair = new_objs, pair
         self._swaps_changed()
-        self.statusBar().showMessage(f"swapped {p} \u2194 {q} (local; Apply swaps to KiCad writes it)")
+        self.statusBar().showMessage(f"swapped {p} \u2194 {q}{', nets reset' if reset else ''}"
+                                     " (local; Apply swaps to KiCad writes it)")
 
     def _undo_state(self):
         if hasattr(self, "act_undo"):

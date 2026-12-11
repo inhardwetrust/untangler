@@ -84,7 +84,7 @@ m = w.segment_menu(k1, 0)
 texts = [a.text() for a in m.actions()]
 check(not any(a.isCheckable() for a in m.actions()) and not any(t.startswith("Clear net") for t in texts),
       "on a pair: no layer items, no Clear net")
-swap_texts = [t for t in texts if t.startswith("Swap at")]
+swap_texts = [t for t in texts if t.startswith("Swap at") and not t.endswith("and reset")]
 check(len(swap_texts) == 2 and any(t.startswith("Swap at U6") for t in swap_texts), f"swap choices: {swap_texts}")
 same = w.swap_choices([("seg", k1, 0), ("seg", k1, 1)])
 check(isinstance(same, str), f"two segments of one net: no swap ({same})")
@@ -113,22 +113,27 @@ s2 = Session.load(Session.path_for(tmp))
 check(s2.swaps == w.session.swaps, "the swap is kept in session.toml")
 check(final_nets(w.kicad_board, [(p, q), (p, q)]) == {}, "a swap done twice is no change")
 
-# full swap: both ends, the two nets reset; one undo step
+# swap and reset: one side, then both nets straight; one undo step
 l3, l4 = free[2], free[3]
 w.change_path(l3.a, l3.b, [((l3.x0 + l3.x1) / 2, (l3.y0 + l3.y1) / 2 + 1)], ["F.Cu", "B.Cu"]); app.processEvents()
+w.change_path(l4.a, l4.b, [], ["In1.Cu"]); app.processEvents()
 v._pick(("seg", l3.key, 1), False); v._pick_pair(("seg", l4.key, 0))
 m = w.segment_menu(l3.key, 1)
-full = next(a for a in m.actions() if a.text().startswith("Full swap"))
+check(not any(a.text().startswith("Full swap") for a in m.actions()), "no Full swap any more")
+rs = [a for a in m.actions() if a.text().endswith("and reset")]
+check(len(rs) == 2 and rs[1].text().startswith("Swap at U6"), f"each swap has its 'and reset': {[a.text() for a in rs]}")
+p3 = l3.a if l3.a.startswith("U6.") else l3.b
+q4 = l4.a if l4.a.startswith("U6.") else l4.b
+o3 = l3.b if p3 == l3.a else l3.a
 n_undo = len(w.undo_stack)
-full.trigger(); app.processEvents()
-check(len(w.session.swaps) == 3 and len(w.undo_stack) == n_undo + 1, f"full swap: two more swaps, one undo step ({w.session.swaps})")
+rs[1].trigger(); app.processEvents()
+check(len(w.session.swaps) == 2 and len(w.undo_stack) == n_undo + 1, f"one more swap, one undo step ({w.session.swaps})")
 n3 = next(l for l in w.lines if l.net == l3.net)
 n4 = next(l for l in w.lines if l.net == l4.net)
-check({n3.a, n3.b} == {l4.a, l4.b} and {n4.a, n4.b} == {l3.a, l3.b}, "the nets changed places at both ends")
-check(n3.mid == [] and n3.seg_layers() == [""] and n4.mid == [] and l3.key not in w.session.paths,
-      "both nets reset: straight, no layers")
-check(v.objects == {("seg", n3.key, 0), ("seg", n4.key, 0)} or v.objects == {("seg", l3.key, 0), ("seg", l4.key, 0)},
-      "the pair stays picked")
+check({n3.a, n3.b} == {o3, q4}, "swapped at U6 only: the Zynq ends stay")
+check(n3.mid == [] and n3.seg_layers() == [""] and n4.seg_layers() == [""], "both nets reset: straight, no layers")
+check(not any(set(k.split("|")) & {p3, q4} for k in w.session.paths), "nothing of them left in the session")
+check(v.objects == {("seg", n3.key, 0), ("seg", n4.key, 0)}, "the pair stays picked")
 w.undo(); app.processEvents()
 r3 = next(l for l in w.lines if l.net == l3.net)
 check(len(w.session.swaps) == 1 and {r3.a, r3.b} == {l3.a, l3.b} and len(r3.mid) == 1, "undo: back, with its point")

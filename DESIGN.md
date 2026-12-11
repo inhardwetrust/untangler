@@ -115,9 +115,9 @@ Two parts, a splitter:
     the oldest goes; a plain click before counts as the first; Shift+click
     on a picked one takes it away). A right click on the pair offers, per
     part both lines end on, "Swap at U6: B8 <-> D7" (no layer items there).
-    When both lines run between the same two parts there is also "Full
-    swap": both ends at once (the two nets change places) and both nets
-    reset (straight, no points, no layers), one undo step.
+    Each swap also comes as "... and reset": the swap, then both nets
+    straight (no points, no layers): their old points were drawn to the
+    other pad. (A swap at both ends would only rename two lines: left out.)
     "Discard swaps" (toolbar) drops every local swap: KiCad's nets again,
     the lines take their points back to their pads; one undo step.
     A swap is local first: the session keeps it (`[[swaps]]`), the drawn
