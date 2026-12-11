@@ -16,7 +16,9 @@
 #
 # Mouse:
 # - wheel zooms at the cursor; middle or right drag pans; F / Home fits;
-# - left click on a point or a line selects it and its net; Ctrl+click adds
+# - left click on a point or a line selects it and its net (where several
+#   points lie, an end of the picked segment wins, and the segment's pick
+#   goes: a drag moves only that point); Ctrl+click adds
 #   it to / takes it from the selection; a click on nothing clears;
 # - double click on a line adds a point there (the net gets selected);
 #   double click on a point removes it;
@@ -352,8 +354,17 @@ class SandboxView(QGraphicsView):
 
     def handle_at(self, pos):
         """(line index, index in points()) of the point under the pixel position, or None.
-        Points between the ends first (an end is under many other things)."""
-        for _, k, i in sorted(self.handles, key=lambda h: h[2] in (0, len(self.lines[h[1]].mid) + 1)):
+        Where several points lie: first an end of a picked segment (or a picked point), then
+        points between the ends, then the ends (pads: under many other things)."""
+        tied = set()                                    # (line key, point index) of the picked objects
+        for kind, key, i in self.objects:
+            tied |= {(key, i), (key, i + 1)} if kind == "seg" else {(key, i)}
+
+        def rank(h):
+            _, k, i = h
+            l = self.lines[k]
+            return ((l.key, i) not in tied, i in (0, len(l.mid) + 1))
+        for _, k, i in sorted(self.handles, key=rank):
             hx, hy = self._px(*self.lines[k].points()[i])
             if abs(hx - pos.x()) <= HANDLE_PX + 1 and abs(hy - pos.y()) <= HANDLE_PX + 1:
                 return k, i

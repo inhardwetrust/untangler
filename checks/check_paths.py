@@ -198,6 +198,31 @@ check(len(w.undo_stack) == n_undo, "a 1 px wiggle is not an edit")
 w.undo(); app.processEvents()
 check([l for l in w.lines if l.net == "/DDR3_DQ0"][0].mid == [], "undo: DQ0 straight again")
 
+# several points in one place: the picked segment's point wins, and only it moves
+w.select_net("/DDR3_DQ8"); app.processEvents()
+dq8 = [l for l in w.lines if l.net == "/DDR3_DQ8"][0]
+dq0 = [l for l in w.lines if l.net == "/DDR3_DQ0"][0]
+cx, cy = (dq8.x0 + dq8.x1) / 2, (dq8.y0 + dq8.y1) / 2 - 4
+w.change_paths([(dq8.a, dq8.b, [(cx, cy)], []), (dq0.a, dq0.b, [(cx, cy)], [])]); app.processEvents()
+dq8 = [l for l in w.lines if l.net == "/DDR3_DQ8"][0]
+dq0 = [l for l in w.lines if l.net == "/DDR3_DQ0"][0]
+v.set_selection(["/DDR3_DQ8", "/DDR3_DQ0"], [("seg", dq0.key, 1)])
+v._handles()
+w.view.zoom_box(cx - 3, cy - 3, cx + 3, cy + 3); app.processEvents()
+h = v.handle_at(QPointF(v.mapFromScene(QPointF(cx, cy))))
+check(h is not None and v.lines[h[0]].key == dq0.key and h[1] == 1, "two points in one place: the picked segment's one")
+v.set_selection(["/DDR3_DQ8", "/DDR3_DQ0"], [("seg", dq8.key, 0)])
+h = v.handle_at(QPointF(v.mapFromScene(QPointF(cx, cy))))
+check(h is not None and v.lines[h[0]].key == dq8.key, "the other segment picked: its point")
+ev(QEvent.MouseButtonPress, cx, cy)
+check(v.objects == {("pt", dq8.key, 1)}, "the click picks that point; the segment's pick goes")
+for k in range(1, 5):
+    ev(QEvent.MouseMove, cx + 0.25 * k, cy)
+ev(QEvent.MouseButtonRelease, cx + 1, cy)
+dq8 = [l for l in w.lines if l.net == "/DDR3_DQ8"][0]
+dq0 = [l for l in w.lines if l.net == "/DDR3_DQ0"][0]
+check(abs(dq8.mid[0][0] - (cx + 1)) < 0.06 and abs(dq0.mid[0][0] - cx) < 1e-6, "only that point moved")
+
 w.close()
 shutil.rmtree(tmp, ignore_errors=True)
 print("OK" if not fails else f"{len(fails)} FAILED")

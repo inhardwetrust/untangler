@@ -102,7 +102,9 @@ Two parts, a splitter:
     segment (both halves keep the layer); a removed point joins two (the
     first's layer, else the second's). Kept in `[[paths]]` as `layers`.
   - **Selection of objects.** A click on a point or a segment picks it (and
-    its net); Ctrl+click adds / takes away, also across nets; a click on
+    its net; where several points lie in one place, an end of the picked
+    segment, or a picked point, wins; the segment's pick then goes, so a
+    drag moves only that point); Ctrl+click adds / takes away, also across nets; a click on
     nothing or Esc clears. The selected nets show all their points; the ends
     (pads) are small grey squares and do not move; picked objects are
     yellow. Selecting in the Nets list selects nets only.
