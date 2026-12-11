@@ -1,0 +1,191 @@
+# connections.py
+#
+# Connection lines (our ratsnest, and the object we work on) and their
+# crossings. Generic: nothing here knows which parts are on the board.
+#
+# Lines: per net, the minimum spanning tree of the pads of the visible
+# sandbox footprints. A net with fewer than two such pads draws nothing.
+# Nets named "" or "unconnected-..." are skipped.
+#
+# A line is a path from pad a to pad b: the two ends plus the points it
+# passes through (`mid`, edited by the user, kept in the session under the
+# key "a|b", stored in the a -> b direction).
+#
+# Each segment may have a layer (`layers`, one per segment, "" = none). What a
+# point is follows from them, it is not stored: a point between two segments
+# on different layers is a via; an end (a pad) is a via when its segment's
+# layer is not one of the pad's layers. Edits keep `layers` in step with
+# `mid`: a new point splits a segment (both halves keep its layer), a removed
+# point joins two (the first one's layer, else the second's).
+#
+# Crossings: two segments of lines of different nets that cross in their
+# interiors (a shared end point or a touch does not count). A polyline that
+# crosses another twice counts twice.
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+
+@dataclass
+class Line:
+    net: str
+    netclass: str
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    a: str                   # "U1.E2"
+    b: str
+    mid: list = field(default_factory=list)      # [(x, y), ...] from a to b
+    layers: list = field(default_factory=list)   # per segment, from a: a layer name or "" (none)
+    a_layers: tuple = ()     # the copper layers of pad a / pad b
+    b_layers: tuple = ()
+
+    @property
+    def key(self):
+        return path_key(self.a, self.b)
+
+    def points(self):
+        return [(self.x0, self.y0)] + [tuple(p) for p in self.mid] + [(self.x1, self.y1)]
+
+    def seg_layers(self):
+        """One entry per segment ("" = none), whatever `layers` holds."""
+        n = len(self.mid) + 1
+        out = [str(x or "") for x in self.layers[:n]]
+        return out + [""] * (n - len(out))
+
+    def point_kinds(self):
+        """Per point of points(): "pad" / "pad via" at the ends, "point" / "via" between."""
+        L = self.seg_layers()
+        out = []
+        for i in range(len(self.mid) + 2):
+            if i == 0 or i == len(self.mid) + 1:
+                seg, pad = (L[0], self.a_layers) if i == 0 else (L[-1], self.b_layers)
+                out.append("pad via" if seg and pad and seg not in pad else "pad")
+            else:
+                l, r = L[i - 1], L[i]
+                out.append("via" if l and r and l != r else "point")
+        return out
+
+    def segments(self):
+        p = self.points()
+        return [(p[i][0], p[i][1], p[i + 1][0], p[i + 1][1]) for i in range(len(p) - 1)]
+
+
+def path_key(a, b):
+    """The session key of the line between pads a and b (direction-free)."""
+    return "|".join(sorted((a, b)))
+
+
+def _mst(points):
+    """Prim on a small set: list of index pairs."""
+    n = len(points)
+    if n < 2:
+        return []
+    p = np.asarray(points, float)
+    inside = np.zeros(n, bool); inside[0] = True
+    best = np.hypot(*(p - p[0]).T); parent = np.zeros(n, int)
+    best[0] = np.inf
+    edges = []
+    for _ in range(n - 1):
+        j = int(np.argmin(np.where(inside, np.inf, best)))
+        edges.append((int(parent[j]), j))
+        inside[j] = True
+        d = np.hypot(*(p - p[j]).T)
+        closer = (d < best) & ~inside
+        best[closer] = d[closer]; parent[closer] = j
+        best[j] = np.inf
+    return edges
+
+
+def connection_lines(board, refs, nets=None, paths=None):
+    """Lines between the pads of the footprints `refs`; only `nets` if given.
+    paths: {key: (a, [(x, y), ...])} — the points of a line, listed from pad a."""
+    by_net = {}
+    for ref in refs:
+        fp = board.footprints.get(ref)
+        if fp is None:
+            continue
+        for p in fp.pads:
+            if not p.net or p.net.startswith("unconnected-") or (nets is not None and p.net not in nets):
+                continue
+            by_net.setdefault(p.net, []).append(p)
+    lines = []
+    for net in sorted(by_net):
+        pads = by_net[net]
+        seen = {}                           # the same position twice (a pad split in parts) is one point
+        for p in pads:
+            seen.setdefault((round(p.x, 4), round(p.y, 4)), p)
+        pads = list(seen.values())
+        nc = board.netclass_of(net)
+        for i, j in _mst([(p.x, p.y) for p in pads]):
+            a, b = pads[i], pads[j]
+            line = Line(net, nc, a.x, a.y, b.x, b.y, f"{a.ref}.{a.number}", f"{b.ref}.{b.number}",
+                        a_layers=tuple(a.layers), b_layers=tuple(b.layers))
+            if paths and line.key in paths:
+                start, pts, lay = (tuple(paths[line.key]) + ([],))[:3]
+                fwd = start == line.a
+                line.mid = [tuple(p) for p in (pts if fwd else reversed(pts))]
+                line.layers = list(lay if fwd else reversed(lay))
+            line.layers = line.seg_layers()
+            lines.append(line)
+    return lines
+
+
+# ---- edits that keep the segment layers in step (pure: they return new lists) ----
+def insert_point(mid, layers, s, pt):
+    """Split segment s at pt: the new point is mid[s]; both halves keep the layer."""
+    lay = list(layers) + [""] * (len(mid) + 1 - len(layers))
+    return list(mid[:s]) + [tuple(pt)] + list(mid[s:]), lay[:s] + [lay[s]] + lay[s:]
+
+
+def remove_point(mid, layers, i):
+    """Remove mid[i]: segments i and i+1 become one (the first's layer, else the second's)."""
+    lay = list(layers) + [""] * (len(mid) + 1 - len(layers))
+    return list(mid[:i]) + list(mid[i + 1:]), lay[:i] + [lay[i] or lay[i + 1]] + lay[i + 2:]
+
+
+def crossing_pairs(lines):
+    """Line index pairs (i, j), i < j, one per crossing of their segments (different nets only)."""
+    segs, owner = [], []
+    for k, l in enumerate(lines):
+        for s in l.segments():
+            segs.append(s); owner.append(k)
+    n = len(segs)
+    if n < 2:
+        return []
+    L = np.array(segs, float)
+    own = np.array(owner)
+    nets = np.array([hash(lines[k].net) for k in owner])
+    P, R = L[:, :2], L[:, 2:] - L[:, :2]
+    out = []
+    eps = 1e-9
+    for i in range(n - 1):
+        q, s = P[i + 1:], R[i + 1:]
+        den = R[i, 0] * s[:, 1] - R[i, 1] * s[:, 0]
+        d = q - P[i]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (d[:, 0] * s[:, 1] - d[:, 1] * s[:, 0]) / den
+            u = (d[:, 0] * R[i, 1] - d[:, 1] * R[i, 0]) / den
+        ok = (np.abs(den) > eps) & (t > eps) & (t < 1 - eps) & (u > eps) & (u < 1 - eps) & (nets[i + 1:] != nets[i])
+        for k in np.nonzero(ok)[0]:
+            a, b = int(own[i]), int(own[i + 1 + k])
+            out.append((min(a, b), max(a, b)))
+    return out
+
+
+def crossing_table(lines, pairs=None):
+    """{"total": N, "by_class": {(classA, classB): N, ...}} with classA <= classB."""
+    if pairs is None:
+        pairs = crossing_pairs(lines)
+    by = {}
+    for i, j in pairs:
+        k = tuple(sorted((lines[i].netclass, lines[j].netclass)))
+        by[k] = by.get(k, 0) + 1
+    return {"total": len(pairs), "by_class": dict(sorted(by.items(), key=lambda kv: -kv[1]))}
+
+
+def line_length(l):
+    return sum(math.hypot(x1 - x0, y1 - y0) for x0, y0, x1, y1 in l.segments())

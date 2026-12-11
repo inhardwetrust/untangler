@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+*.tmp
+# this machine's test board path (see checks/test_board.py)
+checks/test_board.txt

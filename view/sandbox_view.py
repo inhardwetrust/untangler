@@ -1,0 +1,612 @@
+# sandbox_view.py
+#
+# The Sandbox: a QGraphicsView of the visible sandbox footprints, the existing
+# copper around them (one layer, view only) and the connection lines.
+# 1 scene unit = 1 mm, y down (KiCad's).
+#
+# Selection: nets (`selected`) and objects of their lines (`objects`): a
+# segment ("seg", line key, segment index) or a point ("pt", line key, index
+# in points(): 0 = pad a, the last = pad b). The points of the selected nets
+# are shown as squares (the ends small and grey: they do not move); a
+# selected object is drawn yellow. Any change made here emits
+# `selection_changed`.
+# Layers: a segment with a layer gets an outline in the layer's color
+# (`layer_colors`); a point that is a via (see connections.py) gets a ring.
+#
+# Mouse:
+# - wheel zooms at the cursor; middle or right drag pans; F / Home fits;
+# - left click on a point or a line selects it and its net; Ctrl+click adds
+#   it to / takes it from the selection; a click on nothing clears;
+# - double click on a line adds a point there (the net gets selected);
+#   double click on a point removes it;
+# - left drag of a point of the selected net moves it; left drag of a line
+#   (not on a point) moves that segment parallel, both its ends with it; an
+#   end on a pad stays and a new point is made there, so the pad joins the
+#   moved segment. On release `path_changed(a, b, points, layers)` (the
+#   line's points and segment layers from pad a). A press without a move
+#   (< DRAG_PX) only selects;
+# - Esc clears the selection. Hover: the pad and net go to `hovered`.
+
+import math
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QTransform
+from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsLineItem, QGraphicsPathItem, QGraphicsRectItem,
+                               QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView)
+
+from model.board import union_box
+from model.connections import insert_point, remove_point
+
+BACKGROUND = QColor(0, 16, 35)
+LAYER_COLORS = {"F.Cu": (200, 52, 52), "B.Cu": (77, 127, 196)}
+OTHER_COPPER = (120, 160, 80)
+PAD_DEFAULT = (190, 160, 60)
+LINE_DEFAULT = (200, 200, 200)
+VIA_COLOR = (170, 170, 170)
+PICKED = QColor(255, 230, 0)            # a selected object
+OUTLINE_PX = 4                          # the layer outline: this many pixels on each side of the line
+VIA_MARK_R = 0.22                       # mm, the ring of a via point
+PICK_PX = 5                             # how close (pixels) a click must be to a line or a point
+HANDLE_PX = 4                           # half size of a point's square
+DRAG_PX = 3                             # a segment drag starts after this many pixels
+
+Z_COPPER_B, Z_COPPER_F, Z_VIA, Z_PAD, Z_LINE, Z_SELECTED, Z_HIGHLIGHT, Z_HANDLE, Z_LABEL = 1, 2, 3, 4, 5, 6, 7, 8, 9
+
+
+def _qc(rgb, alpha=255):
+    return QColor(rgb[0], rgb[1], rgb[2], alpha)
+
+
+def pad_path(p):
+    """The pad's outline in scene coordinates."""
+    path = QPainterPath()
+    if p.shape == "circle":
+        r = max(p.sx, p.sy) / 2
+        path.addEllipse(QPointF(p.x, p.y), r, r)
+        return path
+    rect = QRectF(-p.sx / 2, -p.sy / 2, p.sx, p.sy)
+    if p.shape == "oval":
+        r = min(p.sx, p.sy) / 2
+        path.addRoundedRect(rect, r, r)
+    elif p.shape == "roundrect":
+        r = min(p.sx, p.sy) * 0.25
+        path.addRoundedRect(rect, r, r)
+    else:
+        path.addRect(rect)
+    t = QTransform()
+    t.translate(p.x, p.y)
+    t.rotate(-p.angle)                  # KiCad angles turn counter-clockwise on screen (y down)
+    return t.map(path)
+
+
+def _seg_dist(px, py, x0, y0, x1, y1):
+    dx, dy = x1 - x0, y1 - y0
+    L2 = dx * dx + dy * dy
+    t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((px - x0) * dx + (py - y0) * dy) / L2))
+    return math.hypot(px - x0 - t * dx, py - y0 - t * dy), t
+
+
+class SandboxView(QGraphicsView):
+    hovered = Signal(str)               # status text for the pad under the cursor ("" when none)
+    net_clicked = Signal(str)           # a click selected this net ("" = none)
+    selection_changed = Signal()        # nets or objects changed by the mouse / keys
+    path_changed = Signal(str, str, list, list)   # a, b, the points from a, the segment layers from a
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setScene(QGraphicsScene(self))
+        self.overlays = []              # panels floating over the view; each has place()
+        self.copper_layers = None       # layer names drawn, top first; None = all
+        self.setRenderHint(QPainter.Antialiasing)
+        self.setBackgroundBrush(BACKGROUND)
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setViewportUpdateMode(QGraphicsView.MinimalViewportUpdate)
+        self.setOptimizationFlags(QGraphicsView.DontSavePainterState | QGraphicsView.DontAdjustForAntialiasing)
+        self.setMouseTracking(True)
+        self.scale(20, 20)
+        self.board = None
+        self.pads = []                  # the drawn pads (for hover)
+        self.lines = []                 # the drawn connection lines
+        self.copper_items, self.line_items = [], []
+        self.handles = []               # (item, line index, point index)
+        self.selected = set()           # the selected nets
+        self.objects = set()            # ("seg" | "pt", line key, index) of the selected nets' lines
+        self.layer_colors = {}          # layer name -> (r, g, b): the outline of a segment on it
+        self.index = {}                 # line key -> line index
+        self.show_copper, self.show_lines = True, True
+        self.highlight = None
+        self.content_box = None
+        self._pan = None
+        self._drag = None               # [line index, point index, moved] while a point is dragged
+        self._seg = None                # a segment press / drag, see _segment_*
+        self._pens = {}
+
+    def _pen(self, col, alpha, w, cosmetic=False):
+        key = (col, alpha, w, cosmetic)
+        if key not in self._pens:
+            p = QPen(_qc(col, alpha), w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            p.setCosmetic(cosmetic)
+            self._pens[key] = p
+        return self._pens[key]
+
+    # ---- content ----
+    def build(self, board, refs, lines, margin):
+        """Draw the footprints `refs` (visible ones), their surrounding copper and `lines`."""
+        sc = self.scene()
+        sc.clear()
+        self.board, self.pads = board, []
+        self.copper_items, self.line_items, self.handles, self.highlight = [], [], [], None
+        fps = [board.footprints[r] for r in refs if r in board.footprints]
+        box = union_box((f.bbox() for f in fps), margin)
+        self.content_box = box
+        self.lines = []
+        if box is None:
+            sc.setSceneRect(QRectF(-500, -500, 1000, 1000))
+            return
+        tracks, vias = board.copper_in(box)
+        # One small item per track, via, pad and line: the scene's index then draws
+        # only what is in the exposed area (big merged paths were ~300 ms a frame).
+        pen = self._pen
+        for t in tracks:
+            col = board.color_of(t.net) or LAYER_COLORS.get(t.layer, OTHER_COPPER)
+            top = t.layer == "F.Cu"
+            item = QGraphicsLineItem(t.x0, t.y0, t.x1, t.y1)
+            item.setPen(pen(col, 200 if top else 130, t.width))
+            item.setZValue(Z_COPPER_F if top else Z_COPPER_B)
+            item.setData(0, t.layer)
+            sc.addItem(item); self.copper_items.append(item)
+        for v in vias:                          # a ring: pen on a circle, no path booleans
+            r = v.d * 3 / 8
+            item = QGraphicsEllipseItem(v.x - r, v.y - r, 2 * r, 2 * r)
+            item.setPen(pen(VIA_COLOR, 220, v.d / 4)); item.setBrush(Qt.NoBrush); item.setZValue(Z_VIA)
+            item.setData(0, "via")
+            sc.addItem(item); self.copper_items.append(item)
+        brushes = {}
+        for f in fps:
+            for p in f.pads:
+                self.pads.append(p)
+                col = board.color_of(p.net) or PAD_DEFAULT
+                if col not in brushes:
+                    brushes[col] = QBrush(_qc(col, 230))
+                if p.shape == "circle":
+                    r = max(p.sx, p.sy) / 2
+                    item = QGraphicsEllipseItem(p.x - r, p.y - r, 2 * r, 2 * r)
+                else:
+                    item = QGraphicsPathItem(pad_path(p))
+                item.setPen(Qt.NoPen); item.setBrush(brushes[col]); item.setZValue(Z_PAD)
+                sc.addItem(item)
+        for f in fps:
+            x0, y0, _, _ = f.bbox()
+            label = QGraphicsSimpleTextItem(f.ref)
+            label.setBrush(QColor(230, 230, 230))
+            label.setFlag(QGraphicsSimpleTextItem.ItemIgnoresTransformations)
+            label.setPos(x0, y0 - 0.2); label.setZValue(Z_LABEL)
+            sc.addItem(label)
+        self._apply_copper()
+        r = QRectF(box[0], box[1], box[2] - box[0], box[3] - box[1])
+        sc.setSceneRect(r.adjusted(-300, -300, 300, 300))     # room to pan
+        self.set_lines(lines)
+
+    def set_lines(self, lines):
+        """(Re)draw only the connection lines, the selection and its points."""
+        sc = self.scene()
+        for g in self.line_items:
+            for it in g.items:
+                sc.removeItem(it)
+        self.line_items = []
+        self.lines = list(lines)
+        self.index = {l.key: k for k, l in enumerate(self.lines)}
+        self.objects = {o for o in self.objects if self._valid(o)}
+        for k, l in enumerate(self.lines):
+            self.line_items.append(self._line_items(k))
+        self._handles()
+
+    def _valid(self, o):
+        k = self.index.get(o[1])
+        if k is None or self.lines[k].net not in self.selected:
+            return False
+        n = len(self.lines[k].mid)
+        return 0 <= o[2] <= (n if o[0] == "seg" else n + 1)
+
+    def _line_items(self, k):
+        l = self.lines[k]
+        col = (self.board.color_of(l.net) if self.board else None) or LINE_DEFAULT
+        sel = l.net in self.selected
+        w = 3 if sel else 0
+        z = Z_SELECTED if sel else Z_LINE
+        pen = self._pen(col, 255, w, True)
+        out = []
+        layers = l.seg_layers()
+        for s, (x0, y0, x1, y1) in enumerate(l.segments()):
+            lay = layers[s]
+            if lay:                                     # the layer's outline, under the line
+                o = QGraphicsLineItem(x0, y0, x1, y1)
+                o.setPen(self._pen(self.layer_colors.get(lay, (160, 160, 160)), 230, max(w, 1) + 2 * OUTLINE_PX, True))
+                o.setZValue(z - 0.5)
+                out.append(o)
+            item = QGraphicsLineItem(x0, y0, x1, y1)
+            item.setPen(pen); item.setZValue(z)
+            out.append(item)
+            if ("seg", l.key, s) in self.objects:       # picked: a yellow line on top
+                h = QGraphicsLineItem(x0, y0, x1, y1)
+                h.setPen(self._pen((255, 230, 0), 255, 3, True)); h.setZValue(Z_HIGHLIGHT)
+                out.append(h)
+        for (x, y), kind in zip(l.points(), l.point_kinds()):
+            if kind.endswith("via"):                    # a ring where the layer changes
+                r = VIA_MARK_R
+                v = QGraphicsEllipseItem(x - r, y - r, 2 * r, 2 * r)
+                v.setPen(self._pen((255, 255, 255), 255, 2, True)); v.setBrush(Qt.NoBrush)
+                v.setZValue(z + 0.2)
+                out.append(v)
+        for it in out:
+            it.setVisible(self.show_lines)
+            self.scene().addItem(it)
+        return _Group(out)
+
+    def _redraw_line(self, k):
+        for it in self.line_items[k].items:
+            self.scene().removeItem(it)
+        self.line_items[k] = self._line_items(k)
+
+    def _handles(self):
+        sc = self.scene()
+        for item, _, _ in self.handles:
+            sc.removeItem(item)
+        self.handles = []
+        if not self.selected or not self.show_lines:
+            return
+        for k, l in enumerate(self.lines):
+            if l.net not in self.selected:
+                continue
+            pts = l.points()
+            for i, (x, y) in enumerate(pts):
+                end = i in (0, len(pts) - 1)
+                hp = HANDLE_PX - 1 if end else HANDLE_PX
+                h = QGraphicsRectItem(-hp, -hp, 2 * hp, 2 * hp)
+                h.setFlag(QGraphicsRectItem.ItemIgnoresTransformations)
+                h.setPos(x, y); h.setZValue(Z_HANDLE)
+                picked = ("pt", l.key, i) in self.objects
+                h.setBrush(PICKED if picked else QColor(150, 150, 150) if end else QColor(255, 255, 255))
+                h.setPen(QPen(QColor(0, 0, 0), 1))
+                sc.addItem(h)
+                self.handles.append((h, k, i))
+
+    def set_selection(self, nets, objects=()):
+        """Nets and objects (objects of other nets are dropped); redraws what changed."""
+        new = {n for n in nets if n}
+        objs = set(objects)
+        changed = new ^ self.selected
+        keys = {o[1] for o in objs ^ self.objects}
+        self.selected = new
+        self.objects = {o for o in objs if self._valid(o)}
+        for k, l in enumerate(self.lines):
+            if l.net in changed or l.key in keys:
+                self._redraw_line(k)
+        self._handles()
+
+    def select_nets(self, nets):
+        """Show `nets` selected (thick lines, their points as squares); empty clears.
+        Objects of nets still selected stay."""
+        self.set_selection(nets, self.objects)
+
+    def select_net(self, net):
+        self.select_nets([net] if net else [])
+
+    def set_copper_visible(self, on):
+        self.show_copper = bool(on)
+        self._apply_copper()
+
+    def set_copper_layers(self, layers):
+        """Draw only the copper on `layers` (top of the list on top); None: all, as on the board."""
+        self.copper_layers = None if layers is None else list(layers)
+        self._apply_copper()
+
+    def _apply_copper(self):
+        order = self.copper_layers
+        rank = {} if order is None else {n: i for i, n in enumerate(order)}
+        any_copper = order is None or any(n.endswith(".Cu") for n in order)
+        for it in self.copper_items:
+            layer = it.data(0)
+            if layer == "via":
+                it.setVisible(self.show_copper and any_copper)
+                continue
+            shown = order is None or layer in rank
+            it.setVisible(self.show_copper and shown)
+            if order is not None and shown:           # between Z_COPPER_B and Z_VIA, the top of the list highest
+                it.setZValue(Z_COPPER_B + (len(order) - rank[layer]) / (len(order) + 1) * (Z_VIA - Z_COPPER_B))
+
+    def set_lines_visible(self, on):
+        self.show_lines = bool(on)
+        for g in self.line_items:
+            for it in g.items:
+                it.setVisible(self.show_lines)
+        self._handles()
+
+    # ---- picking (in pixels) ----
+    def _px(self, x, y):
+        p = self.mapFromScene(QPointF(x, y))
+        return p.x(), p.y()
+
+    def handle_at(self, pos):
+        """(line index, index in points()) of the point under the pixel position, or None.
+        Points between the ends first (an end is under many other things)."""
+        for _, k, i in sorted(self.handles, key=lambda h: h[2] in (0, len(self.lines[h[1]].mid) + 1)):
+            hx, hy = self._px(*self.lines[k].points()[i])
+            if abs(hx - pos.x()) <= HANDLE_PX + 1 and abs(hy - pos.y()) <= HANDLE_PX + 1:
+                return k, i
+        return None
+
+    def line_at(self, pos):
+        """(line index, segment index) of the nearest line within PICK_PX, the selected net first; or None."""
+        if not self.show_lines:
+            return None
+        best, bd = None, PICK_PX + 1e-9
+        for k, l in enumerate(self.lines):
+            pts = [self._px(*p) for p in l.points()]
+            for s in range(len(pts) - 1):
+                d, _ = _seg_dist(pos.x(), pos.y(), *pts[s], *pts[s + 1])
+                d -= 0.5 if l.net in self.selected else 0       # ties go to a selected net
+                if d < bd:
+                    best, bd = (k, s), d
+        return best
+
+    # ---- camera ----
+    def fit(self):
+        if self.content_box is None:
+            return
+        x0, y0, x1, y1 = self.content_box
+        self.fitInView(QRectF(x0, y0, x1 - x0, y1 - y0).adjusted(-1, -1, 1, 1), Qt.KeepAspectRatio)
+
+    def zoom_box(self, x0, y0, x1, y1):
+        self.fitInView(QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)), Qt.KeepAspectRatio)
+
+    def visible_box(self):
+        r = self.mapToScene(self.viewport().rect()).boundingRect()
+        return [round(r.left(), 3), round(r.top(), 3), round(r.right(), 3), round(r.bottom(), 3)]
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        for w in self.overlays:
+            w.place()
+
+    def wheelEvent(self, event):
+        f = 1.25 if event.angleDelta().y() > 0 else 1 / 1.25
+        s = self.transform().m11()
+        if 0.5 < s * f < 5000:
+            self.scale(f, f)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_F, Qt.Key_Home):
+            self.fit()
+        elif event.key() == Qt.Key_Escape:
+            self._pick(None, False)
+        else:
+            super().keyPressEvent(event)
+
+    # ---- mouse ----
+    def mousePressEvent(self, event):
+        if event.button() in (Qt.MiddleButton, Qt.RightButton):
+            self._pan = event.position()
+            self.setCursor(Qt.ClosedHandCursor)
+            return
+        if event.button() == Qt.LeftButton:
+            pos = event.position()
+            ctrl = bool(event.modifiers() & Qt.ControlModifier)
+            h = self.handle_at(pos)
+            hit = None if h is not None else self.line_at(pos)
+            if h is not None:
+                obj = ("pt", self.lines[h[0]].key, h[1])
+            elif hit is not None:
+                obj = ("seg", self.lines[hit[0]].key, hit[1])
+            else:
+                obj = None
+            self._pick(obj, ctrl)
+            if ctrl or obj is None:
+                return
+            k = self.index[obj[1]]
+            l = self.lines[k]
+            if h is not None:
+                if 1 <= h[1] <= len(l.mid):             # the ends (pads) do not move
+                    self._drag = [k, h[1], False]       # line, index in points(), moved
+                return
+            self._seg = {"k": k, "s": hit[1], "px": pos, "start": self.mapToScene(pos.toPoint()),
+                         "mid": [tuple(p) for p in l.mid], "layers": l.seg_layers(), "moved": False}
+            return
+        super().mousePressEvent(event)
+
+    def _pick(self, obj, ctrl):
+        """A click: obj (or None) selected; with Ctrl added / taken away."""
+        if obj is None:
+            if not ctrl and (self.selected or self.objects):
+                self.set_selection([], [])
+                self.net_clicked.emit("")
+                self.selection_changed.emit()
+            return
+        net = self.lines[self.index[obj[1]]].net
+        if ctrl:
+            objs = set(self.objects)
+            objs ^= {obj}
+            self.set_selection(self.selected | {net}, objs)
+        else:
+            self.set_selection([net], [obj] if obj not in self.objects or len(self.objects) == 1
+                               else self.objects)            # a press on a picked one keeps the group (drag)
+            self.net_clicked.emit(net)
+        self.selection_changed.emit()
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            return super().mouseDoubleClickEvent(event)
+        pos = event.position()
+        h = self.handle_at(pos)
+        if h is not None:                       # remove the point (not an end)
+            k, i = h
+            l = self.lines[k]
+            if 1 <= i <= len(l.mid):
+                l.mid, l.layers = remove_point(l.mid, l.seg_layers(), i - 1)
+                self.objects = set()
+                self._commit(k)
+                self.selection_changed.emit()
+            return
+        hit = self.line_at(pos)
+        if hit is None:
+            return
+        k, s = hit
+        l = self.lines[k]
+        sp = self.mapToScene(pos.toPoint())
+        pts = l.points()
+        _, t = _seg_dist(sp.x(), sp.y(), *pts[s], *pts[s + 1])
+        x = pts[s][0] + t * (pts[s + 1][0] - pts[s][0])
+        y = pts[s][1] + t * (pts[s + 1][1] - pts[s][1])
+        # segment s runs from point s to s+1: the new point is mid[s], points()[s + 1]
+        l.mid, l.layers = insert_point(l.mid, l.seg_layers(), s, (x, y))
+        self.set_selection([l.net], [("pt", l.key, s + 1)])
+        self._commit(k)
+        self.net_clicked.emit(l.net)
+        self.selection_changed.emit()
+
+    @staticmethod
+    def segment_moved(line, s, mid, dx, dy):
+        """The points of `line` (original points `mid`) with segment s moved by (dx, dy).
+        Segment s runs from point s to point s+1 of [a] + mid + [b]; an end on a pad
+        stays and a new point is made beside it."""
+        a = (line.x0, line.y0)
+        b = (line.x1, line.y1)
+        n = len(mid)
+        out = [tuple(p) for p in mid]
+        if s + 1 <= n:                              # the far end is a point: move it
+            x, y = out[s]
+            out[s] = (x + dx, y + dy)
+        else:                                       # the far end is pad b: a new point before it
+            out.append((b[0] + dx, b[1] + dy))
+        if s >= 1:                                  # the near end is a point: move it
+            x, y = out[s - 1]
+            out[s - 1] = (x + dx, y + dy)
+        else:                                       # the near end is pad a: a new point after it
+            out.insert(0, (a[0] + dx, a[1] + dy))
+        return out
+
+    @staticmethod
+    def segment_moved_layers(layers, s, n):
+        """The segment layers after segment_moved(s) on a line with n points: a point
+        made at a pad splits a segment, the new short one keeps the layer."""
+        out = list(layers)
+        if s + 1 > n:                               # a new point before pad b
+            out.insert(s, out[s])
+        if s < 1:                                   # a new point after pad a
+            out.insert(0, out[0])
+        return out
+
+    def _commit(self, k):
+        l = self.lines[k]
+        self._redraw_line(k)
+        self._handles()
+        self.path_changed.emit(l.a, l.b, [tuple(p) for p in l.mid], l.seg_layers())
+
+    def mouseReleaseEvent(self, event):
+        if self._pan is not None and event.button() in (Qt.MiddleButton, Qt.RightButton):
+            self._pan = None
+            self.unsetCursor()
+            return
+        if self._seg is not None and event.button() == Qt.LeftButton:
+            seg, self._seg = self._seg, None
+            if seg["moved"]:
+                self._commit(seg["k"])
+                self.selection_changed.emit()
+            return
+        if self._drag is not None and event.button() == Qt.LeftButton:
+            k, _, moved = self._drag
+            self._drag = None
+            if moved:
+                self._commit(k)
+                self.selection_changed.emit()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._pan is not None:
+            d = event.position() - self._pan
+            self._pan = event.position()
+            # scroll, not translate: the view blits what it has and paints only the new strip
+            h, v = self.horizontalScrollBar(), self.verticalScrollBar()
+            h.setValue(h.value() - round(d.x())); v.setValue(v.value() - round(d.y()))
+            return
+        sp = self.mapToScene(event.position().toPoint())
+        if self._seg is not None:
+            seg = self._seg
+            if not seg["moved"]:
+                d = event.position() - seg["px"]
+                if abs(d.x()) < DRAG_PX and abs(d.y()) < DRAG_PX:
+                    return
+                seg["moved"] = True
+            k = seg["k"]
+            l = self.lines[k]
+            l.mid = self.segment_moved(l, seg["s"], seg["mid"], sp.x() - seg["start"].x(), sp.y() - seg["start"].y())
+            l.layers = self.segment_moved_layers(seg["layers"], seg["s"], len(seg["mid"]))
+            s0 = seg["s"] + (1 if seg["s"] == 0 else 0)          # a point was made at pad a: the segment moved on
+            self.objects = {("seg", l.key, s0)}
+            self._redraw_line(k)
+            self._handles()
+            return
+        if self._drag is not None:
+            k, i, _ = self._drag
+            self._drag[2] = True
+            self.lines[k].mid[i - 1] = (sp.x(), sp.y())
+            self._redraw_line(k)
+            for item, hk, hi in self.handles:
+                if (hk, hi) == (k, i):
+                    item.setPos(sp)
+            return
+        self.hover_at(sp)
+        super().mouseMoveEvent(event)
+
+    # ---- hover ----
+    def pad_at(self, x, y):
+        best, bd = None, 1e9
+        for p in self.pads:
+            r = max(p.sx, p.sy) / 2
+            d = math.hypot(p.x - x, p.y - y)
+            if d <= r and d < bd:
+                best, bd = p, d
+        return best
+
+    def hover_at(self, pt):
+        p = self.pad_at(pt.x(), pt.y())
+        net = p.net if p else None
+        if self.highlight is not None and getattr(self.highlight, "net", None) == net:
+            return
+        if self.highlight is not None:
+            self.scene().removeItem(self.highlight)
+            self.highlight = None
+        if p is None:
+            self.hovered.emit("")
+            return
+        text = f"{p.ref}.{p.number}   {p.net or '(no net)'}"
+        if p.net:
+            text += f"   [{self.board.netclass_of(p.net)}]"
+            path = QPainterPath()
+            for q in self.pads:
+                if q.net == p.net:
+                    path.addPath(pad_path(q))
+            for l in self.lines:
+                if l.net == p.net:
+                    pts = l.points()
+                    path.moveTo(*pts[0])
+                    for q in pts[1:]:
+                        path.lineTo(*q)
+            item = QGraphicsPathItem(path)
+            pen = QPen(QColor(255, 255, 255), 2); pen.setCosmetic(True)
+            item.setPen(pen); item.setZValue(Z_HIGHLIGHT)
+            item.net = net
+            self.scene().addItem(item)
+            self.highlight = item
+        self.hovered.emit(text)
+
+
+class _Group:
+    """The segment items of one line."""
+
+    def __init__(self, items):
+        self.items = items

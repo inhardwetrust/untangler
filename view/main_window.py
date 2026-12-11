@@ -1,0 +1,770 @@
+# main_window.py
+#
+# The untangler works on one KiCad project at a time (File > Open Project,
+# Recent Projects; the last one opens at start). Its data lives in the
+# project, in <project dir>/untangler/ (the session).
+# The board comes from the running KiCad if it has this project's board open
+# ("live"), else from the project's .kicad_pcb file ("file"). Pull re-reads.
+#
+# Left column: Import scope (footprints), Nets (only the nets in its Sandbox
+# folder draw lines), Net classes (line visibility), Numbers.
+# Right: the Sandbox view. Toolbar: Pull, Fit, Copper, Lines.
+#
+# The interface's state is the project's too: <project dir>/untangler/ui.json
+# (window, splitters, folded folders, filters, toggles, camera, selected net),
+# written on close and when another project is opened, applied when the
+# project opens. App settings keep only the recent projects and the window
+# for "no project".
+
+import json
+import os
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap
+from PySide6.QtWidgets import (QColorDialog, QFileDialog, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QSplitter,
+                               QToolBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+
+import app_settings
+from kicad.live import LiveError, load_live, open_board_for
+from kicad.pcbfile import load_pcb
+from model.connections import connection_lines, crossing_pairs, crossing_table
+from model.session import SandboxItem, Session
+from view.sandbox_view import LINE_DEFAULT, SandboxView
+from model.board import natural_key
+from view.layers_panel import LayersPanel
+from view.properties import Field, PropertiesPanel
+from view.scope_tree import Entry, FolderPicker
+
+MAX_RECENT = 10
+
+
+def swatch(rgb):
+    pm = QPixmap(12, 12)
+    pm.fill(QColor(*rgb) if rgb else QColor(*LINE_DEFAULT))
+    return QIcon(pm)
+
+
+def project_files(path):
+    """A .kicad_pro (or a folder / .kicad_pcb of a project) -> (.kicad_pro, .kicad_pcb, project dir)."""
+    path = os.path.abspath(path)
+    if os.path.isdir(path):
+        pros = [f for f in os.listdir(path) if f.endswith(".kicad_pro")]
+        if len(pros) != 1:
+            raise ValueError(f"{path}: {'no' if not pros else 'more than one'} .kicad_pro in the folder")
+        path = os.path.join(path, pros[0])
+    stem = os.path.splitext(path)[0]
+    pro, pcb = stem + ".kicad_pro", stem + ".kicad_pcb"
+    if not os.path.isfile(pcb):
+        raise ValueError(f"{pcb}: no board file")
+    return pro, pcb, os.path.dirname(path)
+
+
+# the outline color of a segment on a board layer (virtual layers have their own)
+BOARD_LAYER_COLORS = {"F.Cu": (200, 52, 52), "In1.Cu": (127, 200, 127), "In2.Cu": (206, 125, 44),
+                      "In3.Cu": (79, 203, 203), "In4.Cu": (219, 98, 139), "B.Cu": (77, 127, 196)}
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, project=None, use_live=True):
+        super().__init__()
+        self.project = None                     # the .kicad_pro
+        self.pcb = self.project_dir = None
+        self.use_live = use_live                # checks turn the live source off
+        self.source = ""                        # "live" | "file" | "" (nothing read)
+        self.board = None
+        self.session = Session()
+        self.lines, self.pairs, self.table = [], [], {"total": 0, "by_class": {}}
+        self.locked = False                     # control channel: v0 never locks
+        self.error = ""
+
+        self.scope = FolderPicker("Import scope", "filter: ref or value")
+        self.scope.add_requested.connect(self.add_to_sandbox)
+        self.scope.remove_requested.connect(self.remove_from_sandbox)
+        self.scope.visibility_requested.connect(self.set_visible)
+        self.scope.activated.connect(self.zoom_to)
+        self.netpick = FolderPicker("Nets", "filter: net name", subfolders=True)
+        self.netpick.add_requested.connect(self.add_nets)
+        self.netpick.remove_requested.connect(self.remove_nets)
+        self.netpick.move_requested.connect(self.move_nets)
+        self.netpick.visibility_requested.connect(self.set_net_visible)
+        self.netpick.folder_visibility_requested.connect(self.set_folder_visible)
+        self.netpick.new_folder_requested.connect(self.new_folder)
+        self.netpick.rename_folder_requested.connect(self.rename_folder)
+        self.netpick.delete_folder_requested.connect(self.delete_folder)
+        self.netpick.selection_changed.connect(self.select_nets)
+        self.undo_stack, self.redo_stack = [], []           # snapshots of session.paths
+        self.classes = QListWidget()
+        self.classes.itemChanged.connect(self._class_toggled)
+        self.numbers = QTreeWidget()
+        self.numbers.setHeaderLabels(["Crossings", ""])
+        self.numbers.setRootIsDecorated(False)
+        self.numbers.setColumnWidth(0, 210)
+
+        left = self.left = QSplitter(Qt.Vertical)
+        self.props = PropertiesPanel()
+        self.props.edited.connect(self.edit_property)
+        left.addWidget(self._titled("Properties", self.props))
+        left.addWidget(self.scope)
+        left.addWidget(self.netpick)
+        left.addWidget(self._titled("Net classes (lines)", self.classes))
+        left.addWidget(self._titled("Numbers", self.numbers))
+        left.setSizes([170, 240, 280, 130, 170])
+        self.view = SandboxView()
+        self.view.hovered.connect(lambda t: self.statusBar().showMessage(t))
+        self.view.selection_changed.connect(self._view_selection)
+        self.view.path_changed.connect(self.change_path)
+        self.layers = LayersPanel(self.view)
+        self.view.overlays.append(self.layers)
+        lp = self.layerpick = self.layers.picker
+        lp.add_requested.connect(self.add_layers)
+        lp.remove_requested.connect(self.remove_layers)
+        lp.visibility_requested.connect(self.set_layer_visible)
+        lp.reorder_requested.connect(self.move_layers)
+        lp.menu_hook = self._layer_menu
+        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.addWidget(left)
+        self.splitter.addWidget(self.view)
+        self.splitter.setSizes([320, 1100])
+        self.setCentralWidget(self.splitter)
+
+        m = self.menuBar().addMenu("&File")
+        m.addAction("&Open Project...", self.open_dialog, QKeySequence.Open)
+        self.recent_menu = m.addMenu("Recent Projects")
+        m.addSeparator()
+        m.addAction("&Quit", self.close, QKeySequence.Quit)
+        e = self.menuBar().addMenu("&Edit")
+        self.act_undo = e.addAction("&Undo", self.undo, QKeySequence.Undo)
+        self.act_redo = e.addAction("&Redo", self.redo, QKeySequence.Redo)
+        self._undo_state()
+
+        tb = QToolBar("main"); tb.setMovable(False)
+        self.addToolBar(tb)
+        tb.addAction("Pull", self.pull).setToolTip("re-read the board (live KiCad if it has this project open, else the file)")
+        tb.addAction("Fit", self.view.fit).setToolTip("frame the sandbox (F)")
+        self.act_copper = QAction("Copper", self, checkable=True, checked=True)
+        self.act_copper.toggled.connect(self.view.set_copper_visible)
+        self.act_lines = QAction("Lines", self, checkable=True, checked=True)
+        self.act_lines.toggled.connect(self.view.set_lines_visible)
+        tb.addSeparator(); tb.addAction(self.act_copper); tb.addAction(self.act_lines)
+        self.source_label = QLabel()
+        tb.addSeparator(); tb.addWidget(self.source_label)
+
+        self.settings = app_settings.load()
+        w = self.settings.get("window")
+        try:
+            self.setGeometry(int(w["x"]), int(w["y"]), int(w["width"]), int(w["height"]))
+        except (KeyError, TypeError, ValueError):
+            self.resize(1500, 950)
+        if isinstance(self.settings.get("splitter"), list):
+            self.splitter.setSizes([int(x) for x in self.settings["splitter"]][:2])
+        self._fill_recent()
+        if project is None:
+            project = next((p for p in self._recent() if os.path.isfile(p)), None)
+        if project:
+            self.open_project(project)
+        else:
+            self._title()
+            self.statusBar().showMessage("File > Open Project... to start")
+
+    @staticmethod
+    def _titled(title, widget):
+        box = QWidget(); lay = QVBoxLayout(box); lay.setContentsMargins(0, 4, 0, 0)
+        lay.addWidget(QLabel(f"<b>{title}</b>")); lay.addWidget(widget)
+        return box
+
+    def _title(self):
+        name = os.path.splitext(os.path.basename(self.project))[0] if self.project else "no project"
+        self.setWindowTitle(f"Untangler — {name}" + (f" ({self.source})" if self.source else ""))
+
+    # ---- projects ----
+    def _recent(self):
+        r = self.settings.get("recent_projects")
+        return [p for p in r if isinstance(p, str)] if isinstance(r, list) else []
+
+    def _fill_recent(self):
+        self.recent_menu.clear()
+        for p in self._recent():
+            self.recent_menu.addAction(p, lambda p=p: self.open_project(p))
+        self.recent_menu.setEnabled(bool(self._recent()))
+
+    def ask_project(self):
+        """The file dialog (checks replace this)."""
+        start = os.path.dirname(self.project) if self.project else ""
+        path, _ = QFileDialog.getOpenFileName(self, "Open KiCad project", start, "KiCad project (*.kicad_pro)")
+        return path
+
+    def open_dialog(self):
+        path = self.ask_project()
+        if path:
+            self.open_project(path)
+
+    def open_project(self, path):
+        """Open a KiCad project (.kicad_pro, its folder or its .kicad_pcb); returns an error text or ""."""
+        try:
+            pro, pcb, pdir = project_files(path)
+        except ValueError as error:
+            self.statusBar().showMessage(f"not opened: {error}")
+            return str(error)
+        if self.project:
+            self.save_ui()                      # the project we leave keeps its look
+        self.project, self.pcb, self.project_dir = pro, pcb, pdir
+        self.board, self.source = None, ""
+        self.session = Session.load(Session.path_for(pdir))
+        self.undo_stack, self.redo_stack = [], []
+        self._undo_state()
+        self.view.selected = set()
+        rec = [pro] + [p for p in self._recent() if os.path.normcase(p) != os.path.normcase(pro)]
+        self.settings["recent_projects"] = rec[:MAX_RECENT]
+        app_settings.save(self.settings)
+        self._fill_recent()
+        ui = self.load_ui()
+        err = self.pull(fit=not ui.get("view_box"))
+        self.apply_ui(ui)
+        if self.session.error:
+            self.statusBar().showMessage(f"session not read: {self.session.error}")
+        return err
+
+    # ---- source ----
+    def pull(self, fit=False):
+        """Read the board again (live if KiCad has this project open, else the file); an error text or ""."""
+        if not self.project:
+            return "no project open"
+        try:
+            live = open_board_for(self.project_dir) if self.use_live else None
+            board = load_live(live) if live is not None else load_pcb(self.pcb, self.project)
+            source = "live" if live is not None else "file"
+        except (LiveError, OSError, ValueError) as error:
+            self.error = str(error)
+            self.statusBar().showMessage(f"Pull failed: {error}")
+            return self.error
+        self.error, self.board, self.source = "", board, source
+        self.source_label.setText(f"  {source}: {self.pcb}")
+        self._title()
+        self.refresh(fit=fit)
+        self.statusBar().showMessage(f"pulled ({source}): {len(board.footprints)} footprints, "
+                                     f"{len(board.tracks)} tracks, {len(board.vias)} vias", 5000)
+        return ""
+
+    # ---- sandbox ----
+    def add_to_sandbox(self, refs, folder=""):
+        if self.session.add(refs):
+            self._changed(fit=len(self.session.sandbox) == len(refs))
+
+    def remove_from_sandbox(self, refs):
+        self.session.remove(refs)
+        self._changed()
+
+    def set_visible(self, ref, visible):
+        self.session.set_visible(ref, visible)
+        self._changed()
+
+    def add_nets(self, names, folder=""):
+        if self.session.net_folder.add(names, folder):
+            self._changed()
+
+    def move_nets(self, names, folder):
+        self.session.net_folder.move(names, folder)
+        self._changed()
+
+    def ask_text(self, title, label, text=""):
+        """A one-line text dialog (checks replace this); None when cancelled."""
+        value, ok = QInputDialog.getText(self, title, label, text=text)
+        return value if ok else None
+
+    def new_folder(self, names=()):
+        """A new subfolder in the Nets sandbox; `names` (in the sandbox) move into it."""
+        name = self.ask_text("New folder", "Folder name:")
+        if name is None:
+            return
+        err = self.session.add_net_folder(name)
+        if err:
+            self.statusBar().showMessage(f"no folder: {err}")
+            return
+        if names:
+            self.session.net_folder.move(names, name.strip())
+        self._changed()
+
+    def rename_folder(self, old):
+        name = self.ask_text("Rename folder", "Folder name:", old)
+        if name is None or name.strip() == old:
+            return
+        err = self.session.rename_net_folder(old, name)
+        if err:
+            self.statusBar().showMessage(f"not renamed: {err}")
+            return
+        folded = self.netpick.folded()
+        if "folder:" + old in folded:
+            self.netpick.set_folded([k for k in folded if k != "folder:" + old] + ["folder:" + name.strip()])
+        self._changed()
+
+    def delete_folder(self, name):
+        self.session.delete_net_folder(name)
+        self._changed()
+
+    def set_folder_visible(self, name, visible):
+        self.session.set_folder_visible(name, visible)
+        self._changed()
+
+    def remove_nets(self, names):
+        self.session.net_folder.remove(names)
+        self._changed()
+
+    def set_net_visible(self, name, visible):
+        self.session.net_folder.set_visible(name, visible)
+        self._changed()
+
+    # ---- selection and paths ----
+    def select_net(self, net):
+        """One net (a click in the view); "" clears."""
+        self.select_nets([net] if net else [], from_tree=False)
+
+    def _view_selection(self):
+        """The view changed the selection (a click): the Nets list and Properties follow."""
+        self.netpick.select_keys(self.view.selected)
+        self._net_status(sorted(self.view.selected))
+        self.update_props()
+
+    def select_nets(self, nets, from_tree=True):
+        self.view.select_nets(nets)
+        if not from_tree:
+            self.netpick.select_keys(nets)
+        self._net_status([n for n in nets if n])
+        self.update_props()
+
+    def _net_status(self, nets):
+        if len(nets) == 1:
+            net = nets[0]
+            n = sum(len(l.mid) for l in self.lines if l.net == net)
+            self.statusBar().showMessage(f"{net}   [{self.board.netclass_of(net) if self.board else ''}]   "
+                                         f"points: {n}   (double click on a line: a point; on a point: remove)")
+        elif nets:
+            self.statusBar().showMessage(f"{len(nets)} nets selected")
+
+    def change_path(self, a, b, points, layers=None):
+        """A line's points edited in the view (one undo step)."""
+        self.change_paths([(a, b, points, layers)])
+
+    def change_paths(self, edits):
+        """Several lines' points / segment layers at once: one undo step. edits: [(a, b, points, layers)]."""
+        self.undo_stack.append(self.session.paths_copy())
+        self.redo_stack.clear()
+        for a, b, points, layers in edits:
+            self.session.set_path(a, b, points, layers)
+        self._paths_changed()
+
+    # ---- properties ----
+    def _layer_color(self, name):
+        for l in self.session.layers:
+            if l.ref == name and l.virtual and l.color:
+                return tuple(l.color)
+        return BOARD_LAYER_COLORS.get(name, (170, 170, 170))
+
+    def layer_colors(self):
+        names = {l.ref for l in self.session.layers} | {L.name for L in (self.board.layers if self.board else [])}
+        return {n: self._layer_color(n) for n in names}
+
+    def _selected_objects(self):
+        """[(kind, line, index)] of the view's objects, in a stable order."""
+        v = self.view
+        out = []
+        for kind, key, i in sorted(v.objects):
+            k = v.index.get(key)
+            if k is not None:
+                out.append((kind, v.lines[k], i))
+        return out
+
+    def update_props(self):
+        objs = self._selected_objects()
+        kinds = {o[0] for o in objs}
+        if not objs:
+            nets = sorted(self.view.selected)
+            if not nets:
+                self.props.show_fields("Nothing selected")
+                return
+            lines = [l for l in self.lines if l.net in self.view.selected]
+            self.props.show_fields(
+                f"{len(nets)} net{'s' if len(nets) > 1 else ''}",
+                [Field("net", "Net", values=nets),
+                 Field("class", "Class", values=[self.board.netclass_of(n) if self.board else "" for n in nets]),
+                 Field("points", "Points", values=[sum(len(l.mid) for l in lines)] if len(nets) > 1 else
+                       [sum(len(l.mid) for l in lines)])])
+            return
+        if len(kinds) > 1:
+            n_pt = sum(1 for o in objs if o[0] == "pt")
+            n_sg = len(objs) - n_pt
+            self.props.show_fields(f"{n_pt} point{'s' if n_pt > 1 else ''}, {n_sg} segment{'s' if n_sg > 1 else ''}: "
+                                   "different kinds, no common properties")
+            return
+        if kinds == {"seg"}:
+            layers = [l.seg_layers()[i] for _, l, i in objs]
+            names = [l.ref for l in self.session.layers]
+            names += [x for x in dict.fromkeys(layers) if x and x not in names]
+            lengths = []
+            for _, l, i in objs:
+                x0, y0, x1, y1 = l.segments()[i]
+                lengths.append(round(((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5, 4))
+            self.props.show_fields(
+                f"{len(objs)} segment{'s' if len(objs) > 1 else ''}",
+                [Field("net", "Net", values=[l.net for _, l, _ in objs]),
+                 Field("layer", "Layer", "choice", layers, [("", "(none)")] + [(n, n) for n in names]),
+                 Field("length", "Length, mm", "float", lengths, editable=False)])
+            return
+        kinds_pt, xs, ys, around, free = [], [], [], [], True
+        for _, l, i in objs:
+            x, y = l.points()[i]
+            xs.append(round(x, 4)); ys.append(round(y, 4))
+            kinds_pt.append(l.point_kinds()[i])
+            L = l.seg_layers()
+            if i == 0 or i == len(l.mid) + 1:
+                free = False
+                pad = l.a if i == 0 else l.b
+                pl = l.a_layers if i == 0 else l.b_layers
+                around.append(f"pad {pad} ({', '.join(pl) or '-'}) | {(L[0] if i == 0 else L[-1]) or '(none)'}")
+            else:
+                around.append(f"{L[i - 1] or '(none)'} | {L[i] or '(none)'}")
+        self.props.show_fields(
+            f"{len(objs)} point{'s' if len(objs) > 1 else ''}",
+            [Field("net", "Net", values=[l.net for _, l, _ in objs]),
+             Field("kind", "Kind", values=kinds_pt),
+             Field("x", "X, mm", "float", xs, editable=free),
+             Field("y", "Y, mm", "float", ys, editable=free),
+             Field("layers", "Layers", values=around)])
+
+    def edit_property(self, name, value):
+        """A Properties field changed: the value goes to every selected object (one undo step)."""
+        objs = self._selected_objects()
+        work = {}                                   # line key -> [line, mid, layers]
+        for kind, l, i in objs:
+            w = work.setdefault(l.key, [l, list(l.mid), l.seg_layers()])
+            if kind == "seg" and name == "layer":
+                w[2][i] = value or ""
+            elif kind == "pt" and name in ("x", "y") and 1 <= i <= len(l.mid):
+                x, y = w[1][i - 1]
+                w[1][i - 1] = (float(value), y) if name == "x" else (x, float(value))
+        edits = [(l.a, l.b, mid, lay) for l, mid, lay in work.values()
+                 if mid != list(l.mid) or lay != l.seg_layers()]
+        if edits:
+            self.change_paths(edits)
+
+    def _paths_changed(self):
+        err = self.session.save()
+        if err:
+            self.statusBar().showMessage(f"session not saved: {err}")
+        self.refresh_lines()
+        self._undo_state()
+
+    def undo(self):
+        if self.undo_stack:
+            self.redo_stack.append(self.session.paths_copy())
+            self.session.paths = self.undo_stack.pop()
+            self._paths_changed()
+
+    def redo(self):
+        if self.redo_stack:
+            self.undo_stack.append(self.session.paths_copy())
+            self.session.paths = self.redo_stack.pop()
+            self._paths_changed()
+
+    def _undo_state(self):
+        if hasattr(self, "act_undo"):
+            self.act_undo.setEnabled(bool(self.undo_stack))
+            self.act_redo.setEnabled(bool(self.redo_stack))
+
+    def zoom_to(self, ref):
+        fp = self.board.footprints.get(ref) if self.board else None
+        if fp:
+            self.view.zoom_box(*fp.bbox())
+
+    def _changed(self, fit=False):
+        err = self.session.save()
+        if err:
+            self.statusBar().showMessage(f"session not saved: {err}")
+        self.refresh(fit=fit)
+
+    def _class_toggled(self, item):
+        name = item.data(Qt.UserRole)
+        hidden = set(self.session.hidden_classes)
+        (hidden.discard if item.checkState() == Qt.Checked else hidden.add)(name)
+        self.session.hidden_classes = sorted(hidden)
+        self._changed()
+
+    # ---- drawing ----
+    def refresh(self, fit=False):
+        board, ses = self.board, self.session
+        self._fill_pickers()
+        all_lines = self._compute_lines()
+        self._fill_classes(all_lines)
+        self._fill_numbers()
+        self.view.copper_layers = ses.copper_shown()
+        self.view.layer_colors = self.layer_colors()
+        if board:
+            self.view.build(board, self._refs(), self.lines, ses.margin)
+        if fit:
+            self.view.fit()
+        self.netpick.select_keys(self.view.selected)
+        self.update_props()
+
+    def _refs(self):
+        b = self.board
+        return [r for r in self.session.visible_refs() if b and r in b.footprints]
+
+    def _compute_lines(self):
+        """Lines (with the session's points) of the visible nets, crossings; returns all lines before the class filter."""
+        ses = self.session
+        all_lines = connection_lines(self.board, self._refs(), set(ses.visible_nets()), ses.paths) \
+            if self.board else []
+        hidden = set(ses.hidden_classes)
+        self.lines = [l for l in all_lines if l.netclass not in hidden]
+        self.pairs = crossing_pairs(self.lines)
+        self.table = crossing_table(self.lines, self.pairs)
+        return all_lines
+
+    def refresh_lines(self):
+        """Only the lines and the numbers (a path edit): pads and copper stay."""
+        self._compute_lines()
+        self._fill_numbers()
+        self.view.layer_colors = self.layer_colors()
+        self.view.set_lines(self.lines)
+        self.update_props()
+
+    def _fill_pickers(self):
+        board, ses = self.board, self.session
+        fps = board.footprints if board else {}
+        fp_entry = lambda r: Entry(r, f"{r}   {fps[r].value}" if r in fps and fps[r].value else r,
+                                   missing=r not in fps)
+        self.scope.fill([(fp_entry(i.ref), i.visible, "") for i in ses.sandbox],
+                        [fp_entry(r) for r in sorted(fps, key=natural_key) if not ses.has(r)])
+        # nets: every net with a pad on the board; dim when it has no pad on a sandbox footprint
+        pads_all, pads_in = {}, {}
+        inside = set(ses.refs())
+        for ref, fp in fps.items():
+            for p in fp.pads:
+                if p.net and not p.net.startswith("unconnected-"):
+                    pads_all[p.net] = pads_all.get(p.net, 0) + 1
+                    if ref in inside:
+                        pads_in[p.net] = pads_in.get(p.net, 0) + 1
+
+        def net_entry(n):
+            nc = board.netclass_of(n) if board else ""
+            col = board.color_of(n) if board else None
+            return Entry(n, n, color=col, dim=n not in pads_in, missing=bool(board) and n not in pads_all,
+                         tooltip=f"{nc}; pads: {pads_in.get(n, 0)} on sandbox parts, {pads_all.get(n, 0)} on the board")
+        folder = ses.net_folder
+        self._fill_layers()
+        self.netpick.fill([(net_entry(i.ref), i.visible, i.folder) for i in ses.nets],
+                          [net_entry(n) for n in sorted(pads_all, key=natural_key) if not folder.has(n)],
+                          [(f.ref, f.visible) for f in ses.net_folders])
+
+    def _fill_layers(self):
+        board, ses = self.board, self.session
+        layers = board.layers if board else []
+        if board and not ses.layers_set:            # a new session: the copper layers to begin with
+            ses.layers = [SandboxItem(L.name) for L in layers if L.kind == "copper"]
+        by_name = {L.name: L for L in layers}
+
+        def entry(name, virtual=False):
+            L = by_name.get(name)
+            if virtual:
+                col = next((l.color for l in ses.layers if l.ref == name and l.virtual), None)
+                return Entry(name, f"{name}   (virtual)", color=col,
+                             tooltip="virtual: only in the untangler (right click: Color...)")
+            return Entry(name, L.label if L else name, missing=bool(board) and L is None,
+                         tooltip=(f"{L.kind} layer" if L else "not on the board"))
+        work = set(ses.layer_names())
+        self.layerpick.fill([(entry(l.ref, l.virtual), l.visible, "") for l in ses.layers],
+                            [entry(L.name) for L in layers if L.name not in work])
+
+    def _layers_changed(self):
+        err = self.session.save()
+        if err:
+            self.statusBar().showMessage(f"session not saved: {err}")
+        self._fill_layers()
+        self.view.set_copper_layers(self.session.copper_shown())
+        self.view.layer_colors = self.layer_colors()
+        self.view.set_lines(self.lines)                 # outlines in the layers' colors
+        self.update_props()                             # the Layer choices
+
+    def move_layers(self, names, target, after):
+        self.session.move_layers(names, target, after)
+        self._layers_changed()
+
+    def ask_color(self, rgb, title):
+        """A color dialog (checks replace this); (r, g, b) or None when cancelled."""
+        c = QColorDialog.getColor(QColor(*rgb) if rgb else QColor(200, 200, 200), self, title)
+        return (c.red(), c.green(), c.blue()) if c.isValid() else None
+
+    def color_virtual_layer(self, name):
+        cur = next((l.color for l in self.session.layers if l.ref == name and l.virtual), None)
+        rgb = self.ask_color(cur, f"Color of {name}")
+        if rgb is not None:
+            self.session.set_layer_color(name, rgb)
+            self._layers_changed()
+
+    def add_layers(self, names, folder=""):
+        if self.session.add_layers(names):
+            self._layers_changed()
+
+    def remove_layers(self, names):
+        kept = self.session.remove_layers(names)
+        if kept:
+            self.statusBar().showMessage(f"virtual layers stay ({', '.join(kept)}): use Delete virtual layer")
+        self._layers_changed()
+
+    def set_layer_visible(self, name, visible):
+        self.session.set_layer_visible(name, visible)
+        self._layers_changed()
+
+    def _board_layer_names(self):
+        return [L.name for L in self.board.layers] if self.board else []
+
+    def new_virtual_layer(self):
+        name = self.ask_text("New virtual layer", "Layer name:")
+        if name is None:
+            return
+        err = self.session.add_virtual_layer(name, self._board_layer_names())
+        if err:
+            self.statusBar().showMessage(f"no layer: {err}")
+            return
+        self._layers_changed()
+
+    def rename_virtual_layer(self, old):
+        name = self.ask_text("Rename virtual layer", "Layer name:", old)
+        if name is None or name.strip() == old:
+            return
+        err = self.session.rename_virtual_layer(old, name, self._board_layer_names())
+        if err:
+            self.statusBar().showMessage(f"not renamed: {err}")
+            return
+        self._layers_changed()
+
+    def delete_virtual_layer(self, name):
+        self.session.delete_virtual_layer(name)
+        self._layers_changed()
+
+    def _layer_menu(self, menu, kind, key, inside):
+        """Extra actions of the Layers picker: virtual layers."""
+        virtual = {l.ref for l in self.session.layers if l.virtual}
+        if kind == "root" and key == "sandbox" or kind == "item" and key in virtual:
+            menu.addSeparator()
+            menu.addAction("New virtual layer...", self.new_virtual_layer)
+        if kind == "item" and key in virtual:
+            menu.addAction("Color...", lambda: self.color_virtual_layer(key))
+            menu.addAction("Rename virtual layer...", lambda: self.rename_virtual_layer(key))
+            menu.addAction("Delete virtual layer", lambda: self.delete_virtual_layer(key))
+
+    def _fill_classes(self, all_lines):
+        count = {}
+        for l in all_lines:
+            count[l.netclass] = count.get(l.netclass, 0) + 1
+        self.classes.blockSignals(True)
+        self.classes.clear()
+        for name in sorted(count, key=lambda n: (n == "Default", n.lower())):
+            nc = self.board.netclasses.get(name)
+            it = QListWidgetItem(swatch(nc.color if nc else None), f"{name}   ({count[name]})")
+            it.setData(Qt.UserRole, name)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked if name in self.session.hidden_classes else Qt.Checked)
+            self.classes.addItem(it)
+        self.classes.blockSignals(False)
+
+    def _fill_numbers(self):
+        self.numbers.clear()
+        QTreeWidgetItem(self.numbers, ["lines", str(len(self.lines))])
+        QTreeWidgetItem(self.numbers, ["crossings, total", str(self.table["total"])])
+        for (a, b), n in self.table["by_class"].items():
+            QTreeWidgetItem(self.numbers, [f"  {a} × {b}", str(n)])
+
+    # ---- interface state (per project) ----
+    def ui_path(self):
+        return os.path.join(self.project_dir, Session.DATA_DIR, "ui.json") if self.project_dir else ""
+
+    def load_ui(self):
+        try:
+            with open(self.ui_path(), encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def ui_state(self):
+        g = self.normalGeometry()
+        return {"version": 1,
+                "window": {"x": g.x(), "y": g.y(), "width": g.width(), "height": g.height(),
+                           "maximized": self.isMaximized()},
+                "splitter": self.splitter.sizes(), "left_splitter": self.left.sizes(),
+                "folded": {"scope": self.scope.folded(), "nets": self.netpick.folded(),
+                           "layers": self.layerpick.folded()},
+                "layers_panel_open": self.layers.is_open,
+                "filters": {"scope": self.scope.filter.text(), "nets": self.netpick.filter.text()},
+                "copper": self.act_copper.isChecked(), "lines": self.act_lines.isChecked(),
+                "view_box": self.view.visible_box() if self.board else None,
+                "selected": sorted(self.view.selected)}
+
+    def save_ui(self):
+        path = self.ui_path()
+        if not path:
+            return ""
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(self.ui_state(), f, indent=2, ensure_ascii=False)
+            os.replace(path + ".tmp", path)
+        except OSError as error:
+            return f"{path}: {error}"
+        return ""
+
+    def apply_ui(self, d):
+        """Apply a saved interface state; anything missing or bad keeps its current value."""
+        def ints(v, n):
+            return [int(x) for x in v][:n] if isinstance(v, list) and all(isinstance(x, (int, float)) for x in v) else None
+        w = d.get("window")
+        if isinstance(w, dict):
+            try:
+                self.setGeometry(int(w["x"]), int(w["y"]), int(w["width"]), int(w["height"]))
+                if w.get("maximized"):
+                    self.setWindowState(self.windowState() | Qt.WindowMaximized)
+            except (KeyError, TypeError, ValueError):
+                pass
+        for splitter, key, n in ((self.splitter, "splitter", 2), (self.left, "left_splitter", 5)):
+            sizes = ints(d.get(key), n)
+            if sizes and len(sizes) == n:
+                splitter.setSizes(sizes)
+        folded = d.get("folded") if isinstance(d.get("folded"), dict) else {}
+        filters = d.get("filters") if isinstance(d.get("filters"), dict) else {}
+        if isinstance(d.get("layers_panel_open"), bool):
+            self.layers.set_open(d["layers_panel_open"], emit=False)
+        if isinstance(folded.get("layers"), list):
+            self.layerpick.set_folded(folded["layers"])
+        for picker, key in ((self.scope, "scope"), (self.netpick, "nets")):
+            if isinstance(folded.get(key), list):
+                picker.set_folded(folded[key])
+            if isinstance(filters.get(key), str):
+                picker.filter.setText(filters[key])
+        for act, key in ((self.act_copper, "copper"), (self.act_lines, "lines")):
+            if isinstance(d.get(key), bool):
+                act.setChecked(d[key])
+        sel = d.get("selected")
+        if isinstance(sel, str):
+            sel = [sel] if sel else []
+        if isinstance(sel, list):
+            self.select_nets([n for n in sel if isinstance(n, str)], from_tree=False)
+        box = d.get("view_box")
+        if isinstance(box, list) and len(box) == 4 and self.board:
+            box = [float(x) for x in box]
+            self.view.zoom_box(*box)
+            QTimer.singleShot(0, lambda: self.view.zoom_box(*box))     # again once the layout has settled
+
+    # ---- close ----
+    def closeEvent(self, event):
+        if self.project:
+            err = self.save_ui()
+            if err:
+                print("ui state not saved:", err)
+        g = self.normalGeometry()
+        self.settings.update({"window": {"x": g.x(), "y": g.y(), "width": g.width(), "height": g.height(),
+                                         "maximized": self.isMaximized()},
+                              "splitter": self.splitter.sizes()})
+        app_settings.save(self.settings)
+        if getattr(self, "control", None):
+            self.control.close()
+        super().closeEvent(event)

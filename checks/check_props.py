@@ -1,0 +1,181 @@
+# check_props.py — segment layers, points as vias, object selection and the Properties panel.
+
+import os
+import shutil
+import sys
+import tempfile
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, HERE)
+from test_board import board_path, board_stem  # noqa: E402
+tmp = tempfile.mkdtemp()
+os.environ["UNTANGLER_SETTINGS"] = os.path.join(tmp, "settings", "settings.json")
+
+from PySide6.QtCore import QEvent, QPointF, Qt        # noqa: E402
+from PySide6.QtGui import QKeyEvent                    # noqa: E402
+from PySide6.QtWidgets import QApplication             # noqa: E402
+
+from model.connections import Line, insert_point, remove_point   # noqa: E402
+from model.session import Session                      # noqa: E402
+from view.main_window import MainWindow                # noqa: E402
+from view.properties import MIXED                      # noqa: E402
+
+SRC = board_stem()
+for ext in (".kicad_pcb", ".kicad_pro"):
+    shutil.copy(SRC + ext, os.path.join(tmp, "b" + ext))
+fails = []
+
+
+def check(cond, text):
+    if not cond:
+        fails.append(text)
+    print(("ok   " if cond else "FAIL ") + text)
+
+
+# ---- model ----
+l = Line("n", "C", 0, 0, 10, 0, "A.1", "B.1", a_layers=("F.Cu",), b_layers=("F.Cu",))
+check(l.seg_layers() == [""] and l.point_kinds() == ["pad", "pad"], "a plain line: no layer, two pads")
+l.mid, l.layers = insert_point(l.mid, l.seg_layers(), 0, (5, 0))
+check(l.mid == [(5, 0)] and l.layers == ["", ""], "a point splits the segment")
+l.layers = ["F.Cu", "B.Cu"]
+check(l.point_kinds() == ["pad", "via", "pad via"], f"F.Cu | B.Cu: the point is a via, pad b (F.Cu) too: {l.point_kinds()}")
+l.layers = ["F.Cu", "F.Cu"]
+check(l.point_kinds() == ["pad", "point", "pad"], "same layer on both sides: a plain point")
+l.layers = ["F.Cu", ""]
+check(l.point_kinds() == ["pad", "point", "pad"], "a side without a layer: no via")
+m, lay = insert_point([(5, 0)], ["F.Cu", "B.Cu"], 1, (7, 0))
+check(m == [(5, 0), (7, 0)] and lay == ["F.Cu", "B.Cu", "B.Cu"], "split keeps the layer on both halves")
+m, lay = remove_point(m, lay, 0)
+check(m == [(7, 0)] and lay == ["F.Cu", "B.Cu"], "removing a point: the first segment's layer")
+m, lay = remove_point([(5, 0)], ["", "B.Cu"], 0)
+check(lay == ["B.Cu"], "removing a point: the second's layer when the first has none")
+thru = Line("n", "C", 0, 0, 1, 0, "A.1", "B.1", layers=["In1.Cu"], a_layers=("F.Cu", "In1.Cu", "B.Cu"), b_layers=("F.Cu",))
+check(thru.point_kinds() == ["pad", "pad via"], "a through pad has the layer: no via there")
+
+# session: layers kept; a straight line with a layer is kept too
+s = Session(path=os.path.join(tmp, "x", "s.toml"))
+s.set_path("U1.A1", "U6.B2", [(1.0, 2.0)], ["F.Cu", ""])
+s.set_path("U1.C3", "U6.D4", [], ["B.Cu"])
+s.set_path("U1.E5", "U6.F6", [], [""])
+check(len(s.paths) == 2, "no points but a layer: kept; nothing at all: not kept")
+s.save()
+s2 = Session.load(s.path)
+check(s2.paths == s.paths, f"layers saved and read back: {s2.paths}")
+
+# ---- window ----
+app = QApplication.instance() or QApplication([])
+w = MainWindow(os.path.join(tmp, "b.kicad_pro"), use_live=False)
+w.resize(1300, 850); w.show(); app.processEvents()
+w.add_to_sandbox(["U1", "U6"]); w.add_nets(["/DDR3_DQ8", "/DDR3_DQ0"]); app.processEvents()
+v, P = w.view, w.props
+check(P.summary.text() == "Nothing selected", "nothing selected")
+w.select_net("/DDR3_DQ8"); app.processEvents()
+check(P.summary.text() == "1 net" and P.widgets["net"].text() == "/DDR3_DQ8", "a net: its properties")
+dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+k8 = dq8.key
+
+# a click on the line's middle selects the segment
+mx, my = (dq8.x0 + dq8.x1) / 2, (dq8.y0 + dq8.y1) / 2
+v.zoom_box(mx - 3, my - 3, mx + 3, my + 3); app.processEvents()
+
+
+def mouse(kind, x, y, mods=Qt.NoModifier):
+    from PySide6.QtGui import QMouseEvent
+    p = QPointF(v.mapFromScene(QPointF(x, y)))
+    e = QMouseEvent(kind, p, v.viewport().mapToGlobal(p.toPoint()), Qt.LeftButton,
+                    Qt.LeftButton if kind != QEvent.MouseButtonRelease else Qt.NoButton, mods)
+    {QEvent.MouseButtonPress: v.mousePressEvent, QEvent.MouseButtonRelease: v.mouseReleaseEvent,
+     QEvent.MouseButtonDblClick: v.mouseDoubleClickEvent}[kind](e)
+    app.processEvents()
+
+
+mouse(QEvent.MouseButtonPress, mx, my); mouse(QEvent.MouseButtonRelease, mx, my)
+check(v.objects == {("seg", k8, 0)} and v.selected == {"/DDR3_DQ8"}, f"click on the line: the segment picked {v.objects}")
+check(P.summary.text() == "1 segment" and P.widgets["layer"].currentText() == "(none)", "Properties: one segment, no layer")
+check([P.widgets["layer"].itemText(i) for i in range(P.widgets["layer"].count())][:5] ==
+      ["(none)", "F.Cu", "In1.Cu", "In2.Cu", "B.Cu"], "Layer choices: (none) + Work layers")
+
+# set the layer in the panel
+combo = P.widgets["layer"]
+combo.setCurrentIndex(1); combo.activated.emit(1); app.processEvents(); app.processEvents()
+dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+check(dq8.seg_layers() == ["F.Cu"] and w.session.paths[k8][2] == ["F.Cu"], "Layer set through the panel: F.Cu")
+check(P.widgets["layer"].currentText() == "F.Cu", "the panel shows it")
+outl = [it for it in v.line_items[v.index[k8]].items if it.pen().widthF() > 5]
+check(len(outl) == 1 and outl[0].pen().color().red() == 200, "the segment has an outline in F.Cu's color")
+check(dq8.point_kinds() == ["pad", "pad"], "F.Cu on F.Cu pads: no via")
+
+# double click adds a point (picked), then the second half goes to B.Cu -> the point is a via
+mouse(QEvent.MouseButtonDblClick, mx, my)
+dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+check(len(dq8.mid) == 1 and v.objects == {("pt", k8, 1)} and dq8.seg_layers() == ["F.Cu", "F.Cu"],
+      f"double click: a point, picked, both halves F.Cu ({v.objects})")
+check(P.summary.text() == "1 point" and P.widgets["kind"].text() == "point", "Properties: a point")
+v.set_selection(["/DDR3_DQ8"], [("seg", k8, 1)]); w.update_props()
+w.edit_property("layer", "B.Cu"); app.processEvents()
+dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+check(dq8.point_kinds() == ["pad", "via", "pad via"], f"F.Cu | B.Cu: the point is a via, the end on the F.Cu pad too: {dq8.point_kinds()}")
+rings = [it for it in v.line_items[v.index[k8]].items if it.__class__.__name__ == "QGraphicsEllipseItem"]
+check(len(rings) == 2, f"two via rings drawn ({len(rings)})")
+w.undo(); app.processEvents()
+dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+check(dq8.seg_layers() == ["F.Cu", "F.Cu"], "undo: back to F.Cu")
+w.redo(); app.processEvents()
+
+# two points with different X: <mixed>, one value for both, one undo step
+dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+x2 = dq8.mid[0][0] + 2
+w.change_path(dq8.a, dq8.b, dq8.mid + [(x2, dq8.mid[0][1] + 0.5)], dq8.seg_layers() + ["B.Cu"]); app.processEvents()
+v.set_selection(["/DDR3_DQ8"], [("pt", k8, 1), ("pt", k8, 2)]); w.update_props()
+check(P.summary.text() == "2 points" and P.widgets["x"].text() == "" and P.widgets["x"].placeholderText() == MIXED,
+      "two points, different X: <mixed>")
+n_undo = len(w.undo_stack)
+P.widgets["x"].setText("205"); P.widgets["x"].editingFinished.emit(); app.processEvents(); app.processEvents()
+dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+check([p[0] for p in dq8.mid] == [205, 205] and len(w.undo_stack) == n_undo + 1, f"X = 205 for both, one undo step: {dq8.mid}")
+check(P.widgets["x"].text() == "205.000", "the panel shows the common value")
+v.set_selection(["/DDR3_DQ8"], [("pt", k8, 0)]); w.update_props()
+check(isinstance(P.widgets["x"], type(P.widgets["net"])) and "pad U" in P.widgets["layers"].text(),
+      "a pad end: X / Y read-only, its pad and layers shown")
+
+# mixed kinds
+v.set_selection(["/DDR3_DQ8"], [("pt", k8, 1), ("seg", k8, 0)]); w.update_props()
+check("different kinds" in P.summary.text() and not P.widgets, f"point + segment: no common properties ({P.summary.text()})")
+
+# several segments of two nets, Ctrl+click adds
+dq0 = next(l for l in w.lines if l.net == "/DDR3_DQ0")
+v.set_selection(["/DDR3_DQ8"], [("seg", k8, 0)])
+v._pick(("seg", dq0.key, 0), True); app.processEvents()
+check(v.objects == {("seg", k8, 0), ("seg", dq0.key, 0)} and v.selected == {"/DDR3_DQ8", "/DDR3_DQ0"},
+      "Ctrl+click adds a segment of another net")
+check(P.widgets["layer"].currentText() == MIXED and P.widgets["net"].text() == MIXED, "F.Cu and none: <mixed>")
+w.edit_property("layer", "In2.Cu"); app.processEvents()
+check(next(l for l in w.lines if l.net == "/DDR3_DQ0").seg_layers() == ["In2.Cu"] and
+      next(l for l in w.lines if l.net == "/DDR3_DQ8").seg_layers()[0] == "In2.Cu", "one value for both")
+v._pick(("seg", dq0.key, 0), True); app.processEvents()
+check(v.objects == {("seg", k8, 0)}, "Ctrl+click again takes it away")
+
+# a virtual layer: its color on the outline; the Layer list has it
+w.ask_text = lambda *a, **k: "draft"
+w.new_virtual_layer(); app.processEvents()
+w.edit_property("layer", "draft"); app.processEvents()
+col = next(l.color for l in w.session.layers if l.ref == "draft")
+outl = [it for it in v.line_items[v.index[k8]].items if it.pen().widthF() > 5]
+check(any((it.pen().color().red(), it.pen().color().green(), it.pen().color().blue()) == col for it in outl),
+      "a virtual layer's color on the outline")
+w.ask_color = lambda rgb, t: (1, 2, 3)
+w.color_virtual_layer("draft"); app.processEvents()
+outl = [it for it in v.line_items[v.index[k8]].items if it.pen().widthF() > 5]
+check(any(it.pen().color().red() == 1 for it in outl), "a new color redraws the outline")
+
+# Esc clears; saved
+v.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)); app.processEvents()
+check(not v.objects and not v.selected and P.summary.text() == "Nothing selected", "Esc clears")
+w.close(); app.processEvents()
+s3 = Session.load(Session.path_for(tmp))
+check(s3.paths[k8][2][0] == "draft" and len(s3.paths[k8][2]) == 3, f"layers in session.toml: {s3.paths[k8][2]}")
+shutil.rmtree(tmp, ignore_errors=True)
+print("OK" if not fails else f"{len(fails)} FAILED")
+sys.exit(1 if fails else 0)

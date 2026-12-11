@@ -1,0 +1,345 @@
+# session.py
+#
+# The session: what is pulled into the sandbox. Kept in the KiCad project's
+# own data folder of the untangler, <project dir>/untangler/session.toml.
+# Text, readable in a diff; nothing computed is saved.
+#
+#   version = 1
+#   margin = 2.0                       # mm of existing copper around the sandbox parts
+#   hidden_classes = ["Default"]       # netclasses whose lines are not drawn
+#
+#   [[sandbox]]                        # footprints in the sandbox
+#   ref = "U1"
+#   visible = true
+#
+#   [[net_folders]]                    # subfolders of the Nets sandbox (one level), in order
+#   name = "byte 1"
+#   visible = true
+#
+#   [[nets]]                           # nets in the sandbox: only these draw lines
+#   name = "/DDR3_DQ8"
+#   visible = true
+#   folder = "byte 1"                  # "" or absent: the Sandbox itself
+#
+#   layers_set = true                  # (top level) the layer list below was chosen; absent: copper by default
+#   [[layers]]                         # "Work layers", in order: board layers and virtual ones
+#   name = "F.Cu"                      # a board layer's KiCad name, or a virtual layer's own name
+#   visible = true
+#   virtual = false                    # true: exists only in the untangler
+#   color = [120, 120, 220]            # virtual layers only: their color
+#
+#   [[paths]]                          # the points a connection line passes through
+#   a = "U1.E2"                        # from pad a ...
+#   b = "U6.D7"                        # ... to pad b
+#   points = [[200.0, 85.0], [205.5, 86.3]]   # mm, listed from a
+#   layers = ["F.Cu", "", "B.Cu"]      # per segment from a ("" = none); absent: none
+#
+# A missing or damaged file gives an empty session (the error is kept to be
+# shown); the program must start anyway.
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+
+FORMAT_VERSION = 1
+
+
+# the colors given to new virtual layers in turn
+VIRTUAL_COLORS = [(255, 200, 0), (0, 220, 120), (255, 90, 160), (120, 160, 255), (255, 140, 40), (180, 110, 255)]
+
+
+@dataclass
+class SandboxItem:
+    ref: str                    # a footprint ref, a net name in Session.nets, a folder name in Session.net_folders
+    visible: bool = True
+    folder: str = ""            # nets: the subfolder ("" = the Sandbox itself)
+    virtual: bool = False       # layers: exists only in the untangler, not on the board
+    color: tuple = None         # virtual layers: (r, g, b) 0..255
+
+
+class Folder:
+    """The sandbox list of one kind (footprints or nets), over the session's list: order kept, no duplicates."""
+
+    def __init__(self, items):
+        self.items = items
+
+    def keys(self):
+        return [s.ref for s in self.items]
+
+    def visible(self):
+        return [s.ref for s in self.items if s.visible]
+
+    def has(self, key):
+        return any(s.ref == key for s in self.items)
+
+    def add(self, keys, folder=""):
+        added = [k for k in dict.fromkeys(keys) if not self.has(k)]
+        self.items += [SandboxItem(k, True, folder) for k in added]
+        return added
+
+    def move(self, keys, folder):
+        keys = set(keys)
+        for s in self.items:
+            if s.ref in keys:
+                s.folder = folder
+
+    def remove(self, keys):
+        keys = set(keys)
+        self.items[:] = [s for s in self.items if s.ref not in keys]
+
+    def set_visible(self, key, visible):
+        for s in self.items:
+            if s.ref == key:
+                s.visible = bool(visible)
+
+
+@dataclass
+class Session:
+    sandbox: list = field(default_factory=list)          # SandboxItem (footprints), in the order added
+    nets: list = field(default_factory=list)             # SandboxItem (net names, with their folder)
+    net_folders: list = field(default_factory=list)      # SandboxItem (folder names), in order
+    margin: float = 2.0
+    hidden_classes: list = field(default_factory=list)
+    layers: list = field(default_factory=list)           # SandboxItem: the Work layers, in order
+    layers_set: bool = False                             # False: not chosen yet (the window puts copper in)
+    paths: dict = field(default_factory=dict)            # path_key(a, b) -> (a, [(x, y), ...], [layer per segment])
+    path: str = ""
+    error: str = ""
+
+    DATA_DIR = "untangler"          # the tool's folder inside a KiCad project
+
+    @property
+    def fps(self):
+        return Folder(self.sandbox)
+
+    @property
+    def net_folder(self):
+        return Folder(self.nets)
+
+    # ---- net subfolders ----
+    def folder_names(self):
+        return [f.ref for f in self.net_folders]
+
+    def add_net_folder(self, name):
+        """A new subfolder; returns an error text or ""."""
+        name = name.strip()
+        if not name:
+            return "empty name"
+        if name in self.folder_names():
+            return f"a folder {name!r} exists"
+        self.net_folders.append(SandboxItem(name))
+        return ""
+
+    def rename_net_folder(self, old, new):
+        new = new.strip()
+        if not new:
+            return "empty name"
+        if new != old and new in self.folder_names():
+            return f"a folder {new!r} exists"
+        for f in self.net_folders:
+            if f.ref == old:
+                f.ref = new
+        for n in self.nets:
+            if n.folder == old:
+                n.folder = new
+        return ""
+
+    def delete_net_folder(self, name):
+        """The folder goes; its nets stay in the Sandbox itself."""
+        self.net_folders = [f for f in self.net_folders if f.ref != name]
+        for n in self.nets:
+            if n.folder == name:
+                n.folder = ""
+
+    def set_folder_visible(self, name, visible):
+        for f in self.net_folders:
+            if f.ref == name:
+                f.visible = bool(visible)
+
+    def visible_nets(self):
+        """Nets drawn: the eye open, and their folder's eye open."""
+        hidden = {f.ref for f in self.net_folders if not f.visible}
+        return [n.ref for n in self.nets if n.visible and n.folder not in hidden]
+
+    # ---- work layers ----
+    def layer_names(self):
+        return [l.ref for l in self.layers]
+
+    def add_layers(self, names):
+        have = set(self.layer_names())
+        added = [n for n in dict.fromkeys(names) if n not in have]
+        self.layers += [SandboxItem(n) for n in added]
+        self.layers_set = True
+        return added
+
+    def remove_layers(self, names):
+        """Board layers go back to Others; virtual ones stay (they are deleted, not removed). Returns those kept."""
+        names = set(names)
+        kept = [l.ref for l in self.layers if l.ref in names and l.virtual]
+        self.layers = [l for l in self.layers if l.ref not in names or l.virtual]
+        self.layers_set = True
+        return kept
+
+    def move_layers(self, names, target, after=False):
+        """Put the Work layers `names` (their order kept) before / after `target`; "" = at the end."""
+        names = [n for n in dict.fromkeys(names) if n in self.layer_names() and n != target]
+        moving = [l for n in names for l in self.layers if l.ref == n]
+        rest = [l for l in self.layers if l.ref not in set(names)]
+        idx = len(rest)
+        for i, l in enumerate(rest):
+            if l.ref == target:
+                idx = i + (1 if after else 0)
+        self.layers = rest[:idx] + moving + rest[idx:]
+        self.layers_set = True
+
+    def copper_shown(self):
+        """The board layers drawn, top of the list first: in Work layers, eye open, not virtual."""
+        return [l.ref for l in self.layers if l.visible and not l.virtual]
+
+    def set_layer_visible(self, name, visible):
+        for l in self.layers:
+            if l.ref == name:
+                l.visible = bool(visible)
+
+    def add_virtual_layer(self, name, taken=()):
+        """A new virtual layer at the end of Work layers; `taken`: the board's layer names. Error text or ""."""
+        name = name.strip()
+        if not name:
+            return "empty name"
+        if name in self.layer_names() or name in set(taken):
+            return f"a layer {name!r} exists"
+        used = {l.color for l in self.layers if l.virtual}
+        color = next((c for c in VIRTUAL_COLORS if c not in used), VIRTUAL_COLORS[len(used) % len(VIRTUAL_COLORS)])
+        self.layers.append(SandboxItem(name, True, "", True, color))
+        self.layers_set = True
+        return ""
+
+    def rename_virtual_layer(self, old, new, taken=()):
+        new = new.strip()
+        if not new:
+            return "empty name"
+        if new != old and (new in self.layer_names() or new in set(taken)):
+            return f"a layer {new!r} exists"
+        for l in self.layers:
+            if l.ref == old and l.virtual:
+                l.ref = new
+        return ""
+
+    def set_layer_color(self, name, color):
+        for l in self.layers:
+            if l.ref == name and l.virtual:
+                l.color = tuple(int(c) for c in color[:3])
+
+    def delete_virtual_layer(self, name):
+        self.layers = [l for l in self.layers if not (l.ref == name and l.virtual)]
+
+    # ---- footprints (short names) ----
+    def refs(self):
+        return self.fps.keys()
+
+    def visible_refs(self):
+        return self.fps.visible()
+
+    def has(self, ref):
+        return self.fps.has(ref)
+
+    def add(self, refs):
+        return self.fps.add(refs)
+
+    def remove(self, refs):
+        self.fps.remove(refs)
+
+    def set_visible(self, ref, visible):
+        self.fps.set_visible(ref, visible)
+
+    # ---- paths ----
+    def set_path(self, a, b, points, layers=None):
+        """The points of the line a -> b (listed from a) and its segments' layers;
+        no points and no layer = a plain straight line again (nothing kept)."""
+        key = "|".join(sorted((a, b)))
+        n = len(points) + 1
+        lay = [str(x or "") for x in (layers or [])][:n]
+        lay += [""] * (n - len(lay))
+        if points or any(lay):
+            self.paths[key] = (a, [(round(float(x), 4), round(float(y), 4)) for x, y in points], lay)
+        else:
+            self.paths.pop(key, None)
+
+    def paths_copy(self):
+        return {k: (v[0], list(v[1]), list(v[2])) for k, v in self.paths.items()}
+
+    # ---- file ----
+    @staticmethod
+    def path_for(project_dir):
+        return os.path.join(project_dir, Session.DATA_DIR, "session.toml")
+
+    @classmethod
+    def load(cls, path):
+        s = cls(path=path)
+        if not os.path.isfile(path):
+            return s
+        try:
+            with open(path, "rb") as f:
+                d = tomllib.load(f)
+            s.margin = float(d.get("margin", 2.0))
+            s.hidden_classes = [str(c) for c in d.get("hidden_classes", [])]
+            s.sandbox = [SandboxItem(str(it["ref"]), bool(it.get("visible", True))) for it in d.get("sandbox", [])]
+            s.net_folders = [SandboxItem(str(it["name"]), bool(it.get("visible", True)))
+                             for it in d.get("net_folders", [])]
+            names = set(s.folder_names())
+            s.nets = [SandboxItem(str(it["name"]), bool(it.get("visible", True)),
+                                  str(it.get("folder", "")) if str(it.get("folder", "")) in names else "")
+                      for it in d.get("nets", [])]
+            s.layers_set = bool(d.get("layers_set", False))
+            s.layers = []
+            for it in d.get("layers", []):
+                virtual = bool(it.get("virtual", False))
+                c = it.get("color")
+                color = tuple(int(x) for x in c[:3]) if virtual and isinstance(c, list) and len(c) >= 3 else None
+                if virtual and color is None:
+                    color = VIRTUAL_COLORS[0]
+                s.layers.append(SandboxItem(str(it["name"]), bool(it.get("visible", True)), "", virtual, color))
+            for it in d.get("paths", []):
+                s.set_path(str(it["a"]), str(it["b"]), [(float(x), float(y)) for x, y in it.get("points", [])],
+                           [str(x) for x in it.get("layers", [])])
+        except (OSError, ValueError, KeyError, TypeError) as error:     # TOMLDecodeError is a ValueError
+            return cls(path=path, error=f"{path}: {error}")
+        return s
+
+    def dumps(self):
+        q = lambda t: '"' + t.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        b = lambda v: "true" if v else "false"
+        out = [f"version = {FORMAT_VERSION}", f"margin = {self.margin!r}",
+               "hidden_classes = [" + ", ".join(q(c) for c in self.hidden_classes) + "]"] + \
+              (["layers_set = true"] if self.layers_set else []) + [""]
+        for it in self.sandbox:
+            out += ["[[sandbox]]", f"ref = {q(it.ref)}", f"visible = {b(it.visible)}", ""]
+        for it in self.net_folders:
+            out += ["[[net_folders]]", f"name = {q(it.ref)}", f"visible = {b(it.visible)}", ""]
+        for it in self.nets:
+            out += ["[[nets]]", f"name = {q(it.ref)}", f"visible = {b(it.visible)}"] + \
+                   ([f"folder = {q(it.folder)}"] if it.folder else []) + [""]
+        for it in self.layers:
+            out += ["[[layers]]", f"name = {q(it.ref)}", f"visible = {b(it.visible)}", f"virtual = {b(it.virtual)}"] + \
+                   ([f"color = [{', '.join(str(int(c)) for c in it.color)}]"] if it.virtual and it.color else []) + [""]
+        for key in sorted(self.paths):
+            a, pts, lay = self.paths[key]
+            other = key.split("|")[1] if key.split("|")[0] == a else key.split("|")[0]
+            out += ["[[paths]]", f"a = {q(a)}", f"b = {q(other)}",
+                    "points = [" + ", ".join(f"[{x!r}, {y!r}]" for x, y in pts) + "]"] + \
+                   (["layers = [" + ", ".join(q(x) for x in lay) + "]"] if any(lay) else []) + [""]
+        return "\n".join(out)
+
+    def save(self):
+        """Atomic write; returns an error text or ""."""
+        if not self.path:
+            return "no session path"
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            temp = self.path + ".tmp"
+            with open(temp, "w", encoding="utf-8", newline="\n") as f:
+                f.write(self.dumps())
+            os.replace(temp, self.path)
+        except OSError as error:
+            return f"{self.path}: {error}"
+        return ""

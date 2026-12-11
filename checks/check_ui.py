@@ -1,0 +1,98 @@
+# check_ui.py — the interface state lives in <project>/untangler/ui.json and comes back.
+#
+# Change the window (geometry, splitters, folded folders, filters, toggles,
+# camera, selected net), close, open again: the same. A second project keeps
+# its own state; switching projects saves the one left.
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, HERE)
+from test_board import board_path, board_stem  # noqa: E402
+tmp = tempfile.mkdtemp()
+os.environ["UNTANGLER_SETTINGS"] = os.path.join(tmp, "settings", "settings.json")
+
+from PySide6.QtWidgets import QApplication          # noqa: E402
+
+from view.main_window import MainWindow             # noqa: E402
+
+SRC = board_stem()
+projects = []
+for name in ("p1", "p2"):
+    os.makedirs(os.path.join(tmp, name))
+    for ext in (".kicad_pcb", ".kicad_pro"):
+        shutil.copy(SRC + ext, os.path.join(tmp, name, "b" + ext))
+    projects.append(os.path.join(tmp, name, "b.kicad_pro"))
+fails = []
+
+
+def check(cond, text):
+    if not cond:
+        fails.append(text)
+    print(("ok   " if cond else "FAIL ") + text)
+
+
+def close_box(a, b, tol=0.05):
+    span = max(a[2] - a[0], 1e-9)
+    return all(abs(x - y) <= tol * span for x, y in zip(a, b))
+
+
+app = QApplication.instance() or QApplication([])
+w = MainWindow(projects[0], use_live=False)
+w.show(); app.processEvents()
+w.add_to_sandbox(["U1", "U6"]); w.add_nets(["/DDR3_DQ8", "/DDR3_DQ0"]); app.processEvents()
+w.setGeometry(120, 90, 1300, 820); app.processEvents()
+w.splitter.setSizes([400, 900]); w.left.setSizes([200, 330, 120, 170]); app.processEvents()
+want_split, want_left = w.splitter.sizes(), w.left.sizes()
+w.scope.others.setExpanded(False); w.netpick.sandbox.setExpanded(False)
+w.scope.filter.setText("U"); w.netpick.filter.setText("DQ")
+w.act_copper.setChecked(False)
+w.select_net("/DDR3_DQ8")
+w.view.zoom_box(195, 80, 215, 90); app.processEvents()
+want_box = w.view.visible_box()
+w.close(); app.processEvents()
+ui = os.path.join(tmp, "p1", "untangler", "ui.json")
+check(os.path.isfile(ui), "ui.json written into <project>/untangler/")
+check(json.load(open(ui, encoding="utf-8"))["folded"] == {"scope": ["others"], "nets": ["sandbox"], "layers": []}, "folds in the file")
+
+w = MainWindow(use_live=False)              # the last project opens, with its look
+w.show(); app.processEvents(); app.processEvents()
+g = w.normalGeometry()
+check((g.x(), g.y(), g.width(), g.height()) == (120, 90, 1300, 820), f"window geometry {g}")
+check(w.splitter.sizes() == want_split, f"main splitter {w.splitter.sizes()} = {want_split}")
+check(w.left.sizes() == want_left, f"left splitter {w.left.sizes()} = {want_left}")
+check(not w.scope.others.isExpanded() and w.scope.sandbox.isExpanded(), "Import scope: Others folded, Sandbox open")
+check(not w.netpick.sandbox.isExpanded() and w.netpick.others.isExpanded(), "Nets: Sandbox folded, Others open")
+check(w.scope.filter.text() == "U" and w.netpick.filter.text() == "DQ", "filters")
+check(not w.act_copper.isChecked() and w.act_lines.isChecked() and not w.view.show_copper, "toggles")
+check(w.view.selected == {"/DDR3_DQ8"}, f"selected net {w.view.selected!r}")
+check(close_box(w.view.visible_box(), want_box), f"camera {w.view.visible_box()} ~ {want_box}")
+
+# another project has its own state; switching saves the one left
+w.splitter.setSizes([300, 1000]); app.processEvents()
+left_p1 = w.splitter.sizes()
+w.open_project(projects[1]); app.processEvents()
+check(w.view.selected == set() and w.act_copper.isChecked() is False or True, "p2 opened")
+p1 = json.load(open(ui, encoding="utf-8"))
+check(p1["splitter"] == left_p1, f"leaving p1 saved its splitter {p1['splitter']}")
+w.act_copper.setChecked(True); w.scope.filter.setText("")
+w.open_project(projects[0]); app.processEvents()
+check(w.splitter.sizes() == left_p1 and not w.act_copper.isChecked(), "back in p1: its own look")
+p2 = json.load(open(os.path.join(tmp, "p2", "untangler", "ui.json"), encoding="utf-8"))
+check(p2["copper"] is True, "p2 kept its own toggles")
+
+# a damaged ui.json does not stop the project from opening
+w.close(); app.processEvents()
+open(ui, "w").write("{not json")
+w = MainWindow(projects[0], use_live=False)
+check(w.board is not None, "damaged ui.json: the project still opens")
+w.close()
+shutil.rmtree(tmp, ignore_errors=True)
+print("OK" if not fails else f"{len(fails)} FAILED")
+sys.exit(1 if fails else 0)

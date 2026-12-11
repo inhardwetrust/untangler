@@ -1,0 +1,205 @@
+# Untangler — design
+
+"Интерактивный распутыватель". A separate, project-independent window
+(it lives in `!!!new_story/untangler`); File > Open Project picks the KiCad
+project it works on (any project; the last one opens at start), where we play with the connections between a few parts (first:
+Zynq U1 and DDR3 U6), draw rough lines, try pin swaps, and push a found
+solution back to KiCad (copper to the board, swaps to the schematic).
+
+## Goal and non-goals
+
+- Goal: a sandbox for the *topology* of a dense connection: where lines
+  go, which pins trade places. What makes it different from KiCad's own
+  ratsnest we find out while using it; the first version only shows.
+- The tool knows nothing about Zynq or DDR. Rules like "swap only inside a
+  byte, never DQS/DM" are a higher layer, added later as constraints on a
+  dumb swap.
+- KiCad stays the source of truth. Netclasses and their colors come from
+  the project and are read only here. The untangler keeps no copy of the
+  board between sessions; it pulls the live board when asked.
+- Not a router, not a DRC: clearances, widths, zones and the final copper
+  stay in KiCad (strict DRC through kicad-cli). Draft copper is 0.1 mm.
+
+## Data sources
+
+- **Live board: KiCad IPC API** (`kicad-python`, module `kipy`; KiCad 9,
+  Preferences -> Plugins -> Enable KiCad API). Read: footprints, pads,
+  tracks, vias, nets, netclasses with colors (`get_netclass_for_nets`,
+  `project.get_net_classes`). Write (later): tracks, vias, net changes in
+  one commit (one Ctrl+Z in KiCad).
+- **Board file** (`.kicad_pcb` + `.kicad_pro` for netclasses): the same
+  snapshot without a running KiCad. The checks use it (they never need
+  KiCad); also a fallback. Both sources give the same `Board` model.
+- **Schematic** (later): the IPC API has no schematic in KiCad 9. A swap
+  rewrites net labels in `.kicad_sch` (closed in KiCad meanwhile); the
+  user presses F8 in the board.
+
+## Model (`model/`, numpy + stdlib, no Qt, no kipy)
+
+- `Board`: dataclasses. `Footprint(ref, value, x, y, angle, side, pads)`,
+  `Pad(ref, number, x, y, sx, sy, angle, shape, layers, net)`,
+  `Track(x0, y0, x1, y1, width, layer, net)`, `Via(x, y, d, net)`,
+  `NetClass(name, color)`, net -> netclass. Units: mm, y down (KiCad's).
+- **Sandbox**: the footprints pulled into the work area, each with a
+  visibility flag (the eye).
+- **Existing copper**: tracks and vias inside the bounding box of the
+  sandbox footprints plus a margin (default 2 mm), as they are. View only,
+  one layer, not editable, not pickable (v0).
+- **Connection lines**: straight lines between the pads of the visible
+  sandbox footprints, per net of the Nets sandbox (eye open), like KiCad's ratsnest but without looking
+  at the copper: the minimum spanning tree of the net's pads (two pads:
+  one line). Nets with one visible pad draw nothing. Colored by netclass;
+  nets in a class without a color: grey.
+- **Crossings**: pairwise intersections of the connection lines, total and
+  per pair of netclasses. Generic, no knowledge of the parts.
+
+## The idea: we edit nets, not tracks
+
+Traditional routing draws a path from A to B. Here a net's connection line
+*is* already the path from A to B; the work is to describe what happens on
+it: the points it passes through (later a point gets properties, first of
+all "via"). Lines exist from the start; we move them until the path is
+right, and the crossings count tells how good the topology is.
+
+- A line (pad a -> pad b) has `mid` points; the session keeps them per pad
+  pair (`[[paths]]`, key "a|b", listed from a). They survive hiding the
+  net or the footprint; they come back when the same pad pair is a line
+  again.
+- Crossings are counted per segment pair (a polyline crossing another
+  twice counts twice).
+- Undo / redo (Edit menu, Ctrl+Z / Ctrl+Y) of the path edits, per session
+  of the window.
+
+## Window (`view/`, PySide6)
+
+Two parts, a splitter:
+
+- **Left column, top: "Import scope"** (footprints) and below it **"Nets"**:
+  the same two-folder picker (`view/scope_tree.py` FolderPicker).
+  - Folder **Sandbox**: the items pulled in, each with an eye (hide / show
+    without removing). Folder **Others**: everything else, natural order,
+    filtered by the field above. Both folders fold (kept across refills),
+    so the column stays short.
+  - Right click -> "Add to Sandbox" / "Remove from Sandbox", on one or
+    several selected items (Ctrl / Shift). Double click in Others adds;
+    a footprint double clicked in Sandbox is zoomed to.
+  - Nets: every net with a pad on the board, with its netclass swatch;
+    grey when it has no pad on a sandbox footprint (it would draw nothing).
+  - Nets only: several nets are selected with Ctrl / Shift (the view shows
+    them all selected; a click in the view selects one net). The Sandbox
+    holds subfolders (one level): New folder..., Rename..., Delete folder
+    (its nets stay in the Sandbox), Move to ▸, drag and drop (also between
+    Others and Sandbox, in both pickers). A folder has its own eye (hides
+    its nets without touching their eyes); a folder row selects its nets.
+  - **Segment layers and vias.** Each segment of a net's line may have a
+    layer (a Work layer, board or virtual; or none). What a point is
+    follows from the layers, it is not stored: between two segments on
+    different layers it is a via; an end (a pad) is a via when its
+    segment's layer is not one of the pad's layers. A segment with a layer
+    is drawn with an outline in the layer's color (virtual: its own; board:
+    KiCad-like defaults); a via gets a white ring. A new point splits a
+    segment (both halves keep the layer); a removed point joins two (the
+    first's layer, else the second's). Kept in `[[paths]]` as `layers`.
+  - **Selection of objects.** A click on a point or a segment picks it (and
+    its net); Ctrl+click adds / takes away, also across nets; a click on
+    nothing or Esc clears. The selected nets show all their points; the ends
+    (pads) are small grey squares and do not move; picked objects are
+    yellow. Selecting in the Nets list selects nets only.
+  - **Properties** (top of the left column): the selection's properties.
+    Segments: Net, Layer (choice), Length. Points: Net, Kind
+    (point / via / pad / pad via), X, Y (editable unless an end), Layers
+    around it. Nets only: Net, Class, Points. Different values show
+    `<mixed>`; a new value goes to every selected object, one undo step.
+    Objects of different kinds: only their count, no properties.
+  - **Layers** panel floating over the Sandbox view (top right, folds to
+    its title bar): "Work layers" (eyes, own order, virtual layers) and
+    "Others" (the board's layers in KiCad's order, with the board's names:
+    "F.Cu (TOP)"). Moves both ways like the other pickers; a new session
+    starts with the copper layers in Work. Virtual layers (right click on
+    Work layers: New / Rename / Delete) exist only in the untangler; a
+    board layer's name is refused; Remove keeps them; each has a color
+    (Color..., new ones get one not in use). Drag inside Work layers
+    reorders it. The existing copper follows the panel: tracks show only
+    on Work layers with the eye open, the top of the list drawn on top;
+    vias while any copper layer is shown; pads always (they are the ends
+    of the nets). The Copper toggle still hides all copper.
+  - **Only the nets in the Nets Sandbox (eye open, folder eye open) draw connection
+    lines**; an empty Nets Sandbox draws none. The netclass checkboxes
+    filter further.
+- **Left column, below**: the numbers (lines, crossings total and per
+  netclass pair), the Pull button (re-read the source).
+- **Right: the Sandbox view** — QGraphicsScene / QGraphicsView (2D CAD with
+  thousands of items: hit testing, z-order, zoom, pan built in; VisPy is
+  for 3D and big data). 1 scene unit = 1 mm. Wheel zooms at the cursor,
+  middle (or right) drag pans, F / Home fits.
+  - Items: pads of the visible footprints (netclass colors, grey without);
+    the existing copper as one layer; the connection lines (cosmetic pen,
+    1 px).
+  - Toggles: existing copper, connection lines.
+  - Hover: the pad (ref, number) and net in the status bar.
+  - Selection: a click on a line or on a net in Nets selects the net (both
+    follow each other): thick lines, its points as white squares. A click
+    on nothing or Esc clears.
+  - Double click on a line adds a point there (selecting the net); left
+    drag moves a point of the selected net; double click on a point
+    removes it.
+  - Left drag of a line (not on a point) moves that segment parallel: both
+    its ends move; an end on a pad stays, and a new point is made there so
+    the pad joins the moved segment. Less than 3 px of movement is a click.
+
+## Project and its data folder
+
+- The tool is not part of any project. File > Open Project (a `.kicad_pro`;
+  a project folder or its `.kicad_pcb` works too from the command line),
+  Recent Projects; the last project opens at start.
+- The source of the board: the live KiCad if its PCB editor has *this*
+  project's board open (the API's project path), else the project's
+  `.kicad_pcb` file. The title says which (live / file); Pull re-reads.
+- All the tool's data for a project lives in that project, in its own
+  folder `<project dir>/untangler/`:
+  - `session.toml`: the sandbox footprints and nets (with eyes, net subfolders), hidden classes, the
+    copper margin; later draft lines and pending swaps. Text, read in a
+    diff. Nothing computed is saved. Opening the project restores it.
+  - `ui.json`: the interface as it was left for this project: window
+    geometry, both splitters, folded folders, filter texts, Copper / Lines,
+    the camera, the selected net. Written on close and when another
+    project is opened; a missing or damaged file changes nothing.
+
+## Control by Claude
+
+The same protocol as customcst / myCad (`view/control.py` there): a
+QTcpServer on 127.0.0.1, a free port and a random token in `control.json`
+beside the app settings (`UNTANGLER_CONTROL` overrides), one JSON line per
+request and per answer, handled in the GUI thread.
+
+- v0 commands (read only, no lock): `describe`, `status` (source, sandbox,
+  counts, crossings), `screenshot` (`grab()`, never a screen grab), `pull`,
+  `fit`, `zoom x0 y0 x1 y1`, `lines` (the connection lines as data),
+  `crossings`.
+- Later, commands that change anything (sandbox, swaps, drafts) need
+  `lock` (the user only looks) and fail once the user takes it back.
+
+## Environment and layout
+
+- Own venv: `.venv` here (PySide6, numpy, kicad-python).
+- App settings redirectable by `UNTANGLER_SETTINGS`; checks redirect it.
+- `main.py [PROJECT] [--file] [--screenshot out.png]`
+- `model/` board, sandbox, connections, crossings
+- `kicad/` sources: `live.py` (kipy), `pcbfile.py` (s-expression)
+- `view/` main window, scope tree, sandbox view, control
+- `checks/` one script per feature, numbers not eyes; they read copies of
+  the user's files, never the originals.
+
+## Plan
+
+1. **v0 — look.** Live or file source; Import scope tree with the Sandbox
+   folder and eyes; pads, existing copper, connection lines in netclass
+   colors; crossings; session file; control channel.
+2. **v1 — sandbox.** Draft lines (polylines, no DRC); dumb swap (drag a
+   line's end onto another pad: the two pads trade nets in the sandbox);
+   undo; live numbers.
+3. **v2 — back to KiCad.** Push draft copper and the net changes (one
+   commit); rewrite schematic labels; the swap list.
+4. **v3 — constraints and helpers.** Swap groups and fixed pins (from
+   netclasses or a rule file); best assignment inside a group for the
+   fewest crossings; A* routing of a piece on request (`apiroute.py`).
