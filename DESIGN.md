@@ -169,7 +169,7 @@ Two parts, a splitter:
   - **Pad text** (toolbar switch, kept in ui.json): as in KiCad, each pad
     shows its number and under it its net (the part after the last "/";
     none for "unconnected-..."), fitted into the pad, dark on light pads.
-    A text shows only once its letters are PAD_TEXT_PX (6) pixels tall,
+    A text shows only once its letters are PAD_TEXT_PX (4) pixels tall,
     so long names appear later than numbers; zooming out hides them.
   - **Pad colors** (toolbar): "net colors" (the netclass colors, as
     before) or "copper colors": pads and KiCad's tracks in their copper

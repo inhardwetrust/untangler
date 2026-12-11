@@ -67,7 +67,7 @@ DRAG_PX = 3                             # a segment drag starts after this many 
 
 Z_COPPER_B, Z_COPPER_F, Z_VIA, Z_PAD, Z_LINE, Z_SELECTED, Z_HIGHLIGHT, Z_HANDLE, Z_LABEL = 1, 2, 3, 4, 5, 6, 7, 8, 9
 Z_PAD_TEXT = Z_PAD + 0.5                # pad number / net: over the pad, under the lines
-PAD_TEXT_PX = 6                         # a pad's number / net shows once its letters are this tall on screen
+PAD_TEXT_PX = 4                         # a pad's number / net shows once its letters are this tall on screen
 _TEXT_FONT = QFont("Segoe UI")
 _TEXT_FONT.setPixelSize(100)            # drawn big, scaled down into the pad (crisp at any zoom)
 
