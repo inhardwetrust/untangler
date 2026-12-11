@@ -109,6 +109,8 @@ Two parts, a splitter:
   - Right click (no drag; a right drag pans) on a segment picks it alone and
     opens its menu: the layers right there ((none), the Work layers, the
     current one checked). Several segments: Properties. The same menu has
+    "Clear layers of <net>": every segment of the net without a layer, the
+    points stay (one undo step), and
     "Clear net": every line of the segment's net back to KiCad's straight
     connection (no points, no layers), one undo step.
   - **Schematic swaps.** Shift+click adds segments: any number, of at most

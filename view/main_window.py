@@ -481,7 +481,7 @@ class MainWindow(QMainWindow):
                 act.triggered.connect(lambda _=False, value=value: self.edit_property("layer", value))
             if len(gnets) == 1:
                 menu.addSeparator()
-                menu.addAction(f"Clear net {l.net}", lambda: self.clear_net(l.net))
+                self._clear_actions(menu, l.net)
             return menu
         if ("seg", key, s) in pair:
             v = self.view
@@ -512,11 +512,25 @@ class MainWindow(QMainWindow):
                 a.setIcon(swatch_icon(self._layer_color(value)))
             a.triggered.connect(lambda _=False, value=value: self.set_segment_layer(key, s, value))
         menu.addSeparator()
-        bent = [x for x in self.lines if x.net == l.net and (x.mid or any(x.seg_layers()))]
-        clear = menu.addAction(f"Clear net {l.net}", lambda: self.clear_net(l.net))
-        clear.setEnabled(bool(bent))
-        clear.setToolTip("all its lines straight again: no points, no layers (as KiCad gives them)")
+        self._clear_actions(menu, l.net)
         return menu
+
+    def _clear_actions(self, menu, net):
+        """Clear layers of the net (points stay) and Clear net (all of it); off when there is nothing."""
+        mine = [x for x in self.lines if x.net == net]
+        lay = menu.addAction(f"Clear layers of {net}", lambda: self.clear_net_layers(net))
+        lay.setEnabled(any(any(x.seg_layers()) for x in mine))
+        lay.setToolTip("every segment of the net without a layer; the points stay")
+        clear = menu.addAction(f"Clear net {net}", lambda: self.clear_net(net))
+        clear.setEnabled(any(x.mid or any(x.seg_layers()) for x in mine))
+        clear.setToolTip("all its lines straight again: no points, no layers (as KiCad gives them)")
+
+    def clear_net_layers(self, net):
+        """Every segment of `net` without a layer; the points stay (one undo step)."""
+        edits = [(x.a, x.b, list(x.mid), []) for x in self.lines if x.net == net and any(x.seg_layers())]
+        if edits:
+            self.change_paths(edits)
+            self.statusBar().showMessage(f"{net}: layers cleared on {len(edits)} line{'s' if len(edits) > 1 else ''}")
 
     def clear_net(self, net):
         """Every line of `net` back to KiCad's straight connection: no points, no layers (one undo step)."""

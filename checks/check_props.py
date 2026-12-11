@@ -231,6 +231,22 @@ check(P.widgets["layer"].currentText() == "B.Cu", "Properties show B.Cu")
 [a for a in w.segment_menu(dq0.key, 0).actions() if a.isCheckable()][0].trigger(); app.processEvents()
 check(next(l for l in w.lines if l.net == "/DDR3_DQ0").seg_layers() == [""], "(none) takes the layer away")
 
+# Clear layers: the points stay, the layers go; one undo step
+dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+pts = list(dq8.mid)
+cl = next(a for a in w.segment_menu(k8, 0).actions() if a.text().startswith("Clear layers"))
+check(cl.isEnabled() and "/DDR3_DQ8" in cl.text(), "the menu has Clear layers of /DDR3_DQ8")
+n_undo = len(w.undo_stack)
+cl.trigger(); app.processEvents()
+dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+check(dq8.mid == pts and dq8.seg_layers() == [""] * (len(pts) + 1) and len(w.undo_stack) == n_undo + 1,
+      "Clear layers: the points stay, no layer, one undo step")
+check(dq8.point_kinds().count("via") == 0 and not next(a for a in w.segment_menu(k8, 0).actions()
+                                                        if a.text().startswith("Clear layers")).isEnabled(),
+      "no vias left; Clear layers now disabled")
+w.undo(); app.processEvents()
+check(any(next(l for l in w.lines if l.net == "/DDR3_DQ8").seg_layers()), "undo: the layers back")
+
 # Clear net: every line of the net straight, no layers; one undo step
 dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
 check(dq8.mid and any(dq8.seg_layers()), "DQ8 bent and with layers before Clear net")
