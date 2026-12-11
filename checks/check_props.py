@@ -313,6 +313,14 @@ check(not v.picked_pad and v._pad_mark is None and P.summary.text() == "1 segmen
 # Esc clears; saved
 v.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)); app.processEvents()
 check(not v.objects and not v.selected and P.summary.text() == "Nothing selected", "Esc clears")
+# many fields: the panel scrolls, its height stays
+P.show_fields("Nothing selected"); app.processEvents()
+h0 = P.height()
+nets = sorted({l.net for l in w.lines})[:12]
+v.set_selection(nets, []); w.update_props(); app.processEvents(); app.processEvents()
+check(P.height() == h0 and P.scroll.verticalScrollBar().maximum() > 0,
+      f"many fields: the panel keeps its height ({h0} -> {P.height()}), and scrolls")
+
 w.close(); app.processEvents()
 s3 = Session.load(Session.path_for(tmp))
 check(s3.paths[k8][2][0] == "draft" and len(s3.paths[k8][2]) == 3, f"layers in session.toml: {s3.paths[k8][2]}")

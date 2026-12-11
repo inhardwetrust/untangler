@@ -9,9 +9,10 @@
 
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QDoubleValidator
-from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QComboBox, QFormLayout, QFrame, QLabel, QLineEdit, QScrollArea, QSizePolicy,
+                               QVBoxLayout, QWidget)
 
 MIXED = "<mixed>"
 
@@ -37,7 +38,18 @@ class PropertiesPanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        lay = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        # everything scrolls: many fields never resize the panel (nor push the widgets under it)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
+        outer.addWidget(self.scroll)
+        inner = QWidget()
+        self.scroll.setWidget(inner)
+        lay = QVBoxLayout(inner)
         lay.setContentsMargins(4, 2, 4, 2)
         self.summary = QLabel("Nothing selected")
         self.summary.setWordWrap(True)
@@ -45,6 +57,7 @@ class PropertiesPanel(QWidget):
         self.form_host = QWidget()
         self.form = QFormLayout(self.form_host)
         self.form.setContentsMargins(0, 0, 0, 0)
+        self.form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         lay.addWidget(self.form_host)
         lay.addStretch(1)
         self.widgets = {}               # name -> editor / label (checks use it)
@@ -88,6 +101,7 @@ class PropertiesPanel(QWidget):
                 text = str(cur)
             e = QLabel(text)
             e.setWordWrap(True)
+            e.setTextInteractionFlags(Qt.TextSelectableByMouse)     # can be copied
         self.widgets[f.name] = e
         return e
 

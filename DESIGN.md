@@ -147,6 +147,8 @@ Two parts, a splitter:
     around it. Nets only: Net, Class, Points. Different values show
     `<mixed>`; a new value goes to every selected object, one undo step.
     Objects of different kinds: only their count, no properties.
+    The panel scrolls: many fields never change its height (nor push the
+    widgets under it); read-only values can be selected and copied.
     Routing numbers, of the drawn lines only (not KiCad's copper): a net
     shows Length, By layer ("F.Cu 12.30 · B.Cu 4.10 · (none) 1.00") and
     Vias (points where the layer changes, plus ends on a pad that lacks the
