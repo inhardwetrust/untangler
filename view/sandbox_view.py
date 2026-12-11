@@ -133,6 +133,7 @@ class SandboxView(QGraphicsView):
         self.setScene(QGraphicsScene(self))
         self.overlays = []              # panels floating over the view; each has place()
         self.copper_layers = None       # layer names drawn, top first; None = all
+        self.active_layer = ""          # the layer picked in the Layers panel: drawn over the others (as KiCad)
         self.setRenderHint(QPainter.Antialiasing)
         self.setBackgroundBrush(BACKGROUND)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
@@ -460,6 +461,9 @@ class SandboxView(QGraphicsView):
     def _apply_copper(self):
         order = self.copper_layers
         rank = {} if order is None else {n: i for i, n in enumerate(order)}
+        if self.active_layer in rank:                 # the active layer: over all the others
+            order = [self.active_layer] + [n for n in order if n != self.active_layer]
+            rank = {n: i for i, n in enumerate(order)}
         any_copper = order is None or any(n.endswith(".Cu") for n in order)
         for it in self.copper_items:
             layer = it.data(0)
@@ -470,6 +474,10 @@ class SandboxView(QGraphicsView):
             it.setVisible(self.show_copper and shown)
             if order is not None and shown:           # between Z_COPPER_B and Z_VIA, the top of the list highest
                 it.setZValue(Z_COPPER_B + (len(order) - rank[layer]) / (len(order) + 1) * (Z_VIA - Z_COPPER_B))
+
+    def set_active_layer(self, name):
+        self.active_layer = name or ""
+        self._apply_copper()
 
     def set_lines_visible(self, on):
         self.show_lines = bool(on)

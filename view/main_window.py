@@ -130,6 +130,7 @@ class MainWindow(QMainWindow):
         self.layers = LayersPanel(self.view)
         self.view.overlays.append(self.layers)
         lp = self.layerpick = self.layers.picker
+        lp.selection_changed.connect(self._layer_picked)
         lp.add_requested.connect(self.add_layers)
         lp.remove_requested.connect(self.remove_layers)
         lp.visibility_requested.connect(self.set_layer_visible)
@@ -1032,6 +1033,15 @@ class MainWindow(QMainWindow):
         work = set(ses.layer_names())
         self.layerpick.fill([(entry(l.ref, l.virtual), l.visible, "") for l in ses.layers],
                             [entry(L.name) for L in layers if L.name not in work])
+
+    def _layer_picked(self, keys):
+        """The layer picked in Work layers (the first one) is the active one: its copper drawn on top."""
+        work = set(self.session.layer_names())
+        name = next((k for k in keys if k in work), "")
+        if name != self.view.active_layer:
+            self.view.set_active_layer(name)
+            if name:
+                self.statusBar().showMessage(f"active layer: {name} (drawn over the others)")
 
     def _layers_changed(self):
         err = self.session.save()

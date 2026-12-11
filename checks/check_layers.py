@@ -157,6 +157,27 @@ w.delete_virtual_layer("draft B")
 w.close(); app.processEvents()
 w = MainWindow(os.path.join(tmp, "b.kicad_pro"), use_live=False)
 check(w.layerpick.keys("sandbox") == [], "an emptied Work layers stays empty")
+# the layer picked in the panel: its copper over the others (as KiCad)
+w.session.layers_set = True
+for n in ("F.Cu", "B.Cu"):
+    if n not in w.session.layer_names():
+        w.add_layers([n], "")
+for n in ("F.Cu", "B.Cu"):
+    w.set_layer_visible(n, True)
+app.processEvents()
+def ztop(layer):
+    zs = [it.zValue() for it in w.view.copper_items if it.data(0) == layer]
+    return max(zs) if zs else None
+names = w.session.layer_names()
+upper, lower = ("F.Cu", "B.Cu") if names.index("F.Cu") < names.index("B.Cu") else ("B.Cu", "F.Cu")
+check(ztop(upper) > ztop(lower), f"by the list: {upper} over {lower}")
+w.layerpick.select_keys([lower]); w._layer_picked([lower]); app.processEvents()
+check(w.view.active_layer == lower and ztop(lower) > ztop(upper), f"{lower} picked: drawn over {upper}")
+w._layer_picked([]); app.processEvents()
+check(w.view.active_layer == "" and ztop(upper) > ztop(lower), "nothing picked: the list's order again")
+w._layer_picked(["Edge.Cuts"] if "Edge.Cuts" not in names else ["no-such"]); app.processEvents()
+check(w.view.active_layer == "", "a layer not in Work layers: no active layer")
+
 w.close()
 shutil.rmtree(tmp, ignore_errors=True)
 print("OK" if not fails else f"{len(fails)} FAILED")
