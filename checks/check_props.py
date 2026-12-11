@@ -170,6 +170,53 @@ w.color_virtual_layer("draft"); app.processEvents()
 outl = [it for it in v.line_items[v.index[k8]].items if it.pen().widthF() > 5]
 check(any(it.pen().color().red() == 1 for it in outl), "a new color redraws the outline")
 
+# right click on a segment: picks it alone, asks for the menu; a right drag pans, no menu
+asked = []
+v.segment_menu.disconnect()                     # offscreen: exec() would wait; catch the request instead
+v.segment_menu.connect(lambda key, seg, gp: asked.append((key, seg)))
+
+
+def right(kind, x, y, dx=0):
+    from PySide6.QtGui import QMouseEvent
+    p = QPointF(v.mapFromScene(QPointF(x, y))) + QPointF(dx, 0)
+    e = QMouseEvent(kind, p, v.viewport().mapToGlobal(p.toPoint()), Qt.RightButton,
+                    Qt.RightButton if kind != QEvent.MouseButtonRelease else Qt.NoButton, Qt.NoModifier)
+    (v.mousePressEvent if kind == QEvent.MouseButtonPress else v.mouseReleaseEvent)(e)
+    app.processEvents()
+
+
+dq0 = next(l for l in w.lines if l.net == "/DDR3_DQ0")
+v.set_selection(["/DDR3_DQ8"], [("seg", k8, 0), ("seg", k8, 1)])
+fx, fy = None, None
+for t in range(10, 31):
+    x, y = dq0.x0 + (dq0.x1 - dq0.x0) * t / 40, dq0.y0 + (dq0.y1 - dq0.y0) * t / 40
+    v.zoom_box(x - 3, y - 3, x + 3, y + 3); app.processEvents()
+    hit = v.line_at(QPointF(v.mapFromScene(QPointF(x, y))))
+    if hit and v.lines[hit[0]].net == "/DDR3_DQ0":
+        fx, fy = x, y
+        break
+check(fx is not None, "a spot on DQ0 for the right click")
+right(QEvent.MouseButtonPress, fx, fy); right(QEvent.MouseButtonRelease, fx, fy)
+check(asked == [(dq0.key, 0)] and v.objects == {("seg", dq0.key, 0)} and v.selected == {"/DDR3_DQ0"},
+      f"right click: the segment alone picked, menu asked {asked}")
+check(P.summary.text() == "1 segment", "Properties follow the right click")
+asked.clear()
+right(QEvent.MouseButtonPress, fx, fy); right(QEvent.MouseButtonRelease, fx, fy, dx=40)
+check(asked == [], "a right drag pans: no menu")
+
+m = w.segment_menu(dq0.key, 0)
+acts = [a for a in m.actions() if a.isCheckable()]
+check([a.text().split()[0] for a in acts][:5] == ["(none)", "F.Cu", "In1.Cu", "In2.Cu", "B.Cu"] and
+      any("draft" in a.text() and "(virtual)" in a.text() for a in acts), "menu: (none), the Work layers, virtual marked")
+check([a.text() for a in acts if a.isChecked()] == ["In2.Cu"], "the current layer is checked")
+n_undo = len(w.undo_stack)
+next(a for a in acts if a.text() == "B.Cu").trigger(); app.processEvents()
+check(next(l for l in w.lines if l.net == "/DDR3_DQ0").seg_layers() == ["B.Cu"] and len(w.undo_stack) == n_undo + 1,
+      "choosing B.Cu sets it, one undo step")
+check(P.widgets["layer"].currentText() == "B.Cu", "Properties show B.Cu")
+[a for a in w.segment_menu(dq0.key, 0).actions() if a.isCheckable()][0].trigger(); app.processEvents()
+check(next(l for l in w.lines if l.net == "/DDR3_DQ0").seg_layers() == [""], "(none) takes the layer away")
+
 # Esc clears; saved
 v.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)); app.processEvents()
 check(not v.objects and not v.selected and P.summary.text() == "Nothing selected", "Esc clears")

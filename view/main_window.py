@@ -21,7 +21,7 @@ import os
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap
-from PySide6.QtWidgets import (QColorDialog, QFileDialog, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QSplitter,
+from PySide6.QtWidgets import (QColorDialog, QMenu, QFileDialog, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QSplitter,
                                QToolBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import app_settings
@@ -33,7 +33,7 @@ from view.sandbox_view import LINE_DEFAULT, SandboxView
 from model.board import natural_key
 from view.layers_panel import LayersPanel
 from view.properties import Field, PropertiesPanel
-from view.scope_tree import Entry, FolderPicker
+from view.scope_tree import swatch_icon, Entry, FolderPicker
 
 MAX_RECENT = 10
 
@@ -112,6 +112,7 @@ class MainWindow(QMainWindow):
         self.view = SandboxView()
         self.view.hovered.connect(lambda t: self.statusBar().showMessage(t))
         self.view.selection_changed.connect(self._view_selection)
+        self.view.segment_menu.connect(self.show_segment_menu)
         self.view.path_changed.connect(self.change_path)
         self.layers = LayersPanel(self.view)
         self.view.overlays.append(self.layers)
@@ -397,8 +398,6 @@ class MainWindow(QMainWindow):
             return
         if kinds == {"seg"}:
             layers = [l.seg_layers()[i] for _, l, i in objs]
-            names = [l.ref for l in self.session.layers]
-            names += [x for x in dict.fromkeys(layers) if x and x not in names]
             lengths = []
             for _, l, i in objs:
                 x0, y0, x1, y1 = l.segments()[i]
@@ -406,7 +405,7 @@ class MainWindow(QMainWindow):
             self.props.show_fields(
                 f"{len(objs)} segment{'s' if len(objs) > 1 else ''}",
                 [Field("net", "Net", values=[l.net for _, l, _ in objs]),
-                 Field("layer", "Layer", "choice", layers, [("", "(none)")] + [(n, n) for n in names]),
+                 Field("layer", "Layer", "choice", layers, self.layer_choices(layers)),
                  Field("length", "Length, mm", "float", lengths, editable=False)])
             return
         kinds_pt, xs, ys, around, free = [], [], [], [], True
@@ -429,6 +428,48 @@ class MainWindow(QMainWindow):
              Field("x", "X, mm", "float", xs, editable=free),
              Field("y", "Y, mm", "float", ys, editable=free),
              Field("layers", "Layers", values=around)])
+
+    def layer_choices(self, current=()):
+        """[(value, text)] for a segment's layer: (none), the Work layers, and any current one not among them."""
+        names = [l.ref for l in self.session.layers]
+        names += [x for x in dict.fromkeys(current) if x and x not in names]
+        virtual = {l.ref for l in self.session.layers if l.virtual}
+        return [("", "(none)")] + [(n, f"{n}   (virtual)" if n in virtual else n) for n in names]
+
+    def segment_menu(self, key, s):
+        """The right-click menu of one segment: its layer to choose (the current one checked).
+        Several segments get their layer in Properties."""
+        k = self.view.index.get(key)
+        menu = QMenu(self)
+        if k is None:
+            return menu
+        l = self.view.lines[k]
+        cur = l.seg_layers()[s]
+        head = menu.addAction(f"{l.net}  segment {s + 1}/{len(l.mid) + 1}")
+        head.setEnabled(False)
+        menu.addSection("Layer")                    # the layers right here: one click
+        for value, text in self.layer_choices([cur]):
+            a = menu.addAction(text)
+            a.setCheckable(True); a.setChecked(value == cur)
+            if value:
+                a.setIcon(swatch_icon(self._layer_color(value)))
+            a.triggered.connect(lambda _=False, value=value: self.set_segment_layer(key, s, value))
+        return menu
+
+    def show_segment_menu(self, key, s, gpos):
+        self.segment_menu(key, s).exec(gpos)
+
+    def set_segment_layer(self, key, s, value):
+        """One segment's layer (one undo step); the same as Properties' Layer for it."""
+        k = self.view.index.get(key)
+        if k is None:
+            return
+        l = self.view.lines[k]
+        layers = l.seg_layers()
+        if layers[s] == (value or ""):
+            return
+        layers[s] = value or ""
+        self.change_paths([(l.a, l.b, list(l.mid), layers)])
 
     def edit_property(self, name, value):
         """A Properties field changed: the value goes to every selected object (one undo step)."""

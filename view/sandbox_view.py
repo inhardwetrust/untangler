@@ -25,11 +25,14 @@
 #   moved segment. On release `path_changed(a, b, points, layers)` (the
 #   line's points and segment layers from pad a). A press without a move
 #   (< DRAG_PX) only selects;
+# - right click (no drag) on a segment picks it alone and emits
+#   `segment_menu(key, segment index, global position)`: the window shows
+#   the Layer menu;
 # - Esc clears the selection. Hover: the pad and net go to `hovered`.
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsLineItem, QGraphicsPathItem, QGraphicsRectItem,
                                QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView)
@@ -90,6 +93,7 @@ class SandboxView(QGraphicsView):
     hovered = Signal(str)               # status text for the pad under the cursor ("" when none)
     net_clicked = Signal(str)           # a click selected this net ("" = none)
     selection_changed = Signal()        # nets or objects changed by the mouse / keys
+    segment_menu = Signal(str, int, QPoint)   # a right click on a segment: line key, segment, global pos
     path_changed = Signal(str, str, list, list)   # a, b, the points from a, the segment layers from a
 
     def __init__(self, parent=None):
@@ -390,6 +394,7 @@ class SandboxView(QGraphicsView):
     def mousePressEvent(self, event):
         if event.button() in (Qt.MiddleButton, Qt.RightButton):
             self._pan = event.position()
+            self._pan_from = (event.button(), event.position())     # a right press that does not move: a menu
             self.setCursor(Qt.ClosedHandCursor)
             return
         if event.button() == Qt.LeftButton:
@@ -416,6 +421,20 @@ class SandboxView(QGraphicsView):
                          "mid": [tuple(p) for p in l.mid], "layers": l.seg_layers(), "moved": False}
             return
         super().mousePressEvent(event)
+
+    def right_click(self, pos):
+        """A right click (not a pan) at a pixel position: on a segment, pick it alone and ask for its menu."""
+        hit = self.line_at(pos)
+        if hit is None:
+            return
+        k, s = hit
+        l = self.lines[k]
+        obj = ("seg", l.key, s)
+        if self.objects != {obj}:
+            self.set_selection([l.net], [obj])
+            self.net_clicked.emit(l.net)
+            self.selection_changed.emit()
+        self.segment_menu.emit(l.key, s, self.viewport().mapToGlobal(pos.toPoint()))
 
     def _pick(self, obj, ctrl):
         """A click: obj (or None) selected; with Ctrl added / taken away."""
@@ -509,6 +528,12 @@ class SandboxView(QGraphicsView):
         if self._pan is not None and event.button() in (Qt.MiddleButton, Qt.RightButton):
             self._pan = None
             self.unsetCursor()
+            button, start = getattr(self, "_pan_from", (None, None))
+            self._pan_from = (None, None)
+            d = event.position() - start if start is not None else None
+            if button == Qt.RightButton == event.button() and d is not None and \
+                    abs(d.x()) < DRAG_PX and abs(d.y()) < DRAG_PX:
+                self.right_click(event.position())
             return
         if self._seg is not None and event.button() == Qt.LeftButton:
             seg, self._seg = self._seg, None

@@ -105,6 +105,9 @@ Two parts, a splitter:
     nothing or Esc clears. The selected nets show all their points; the ends
     (pads) are small grey squares and do not move; picked objects are
     yellow. Selecting in the Nets list selects nets only.
+  - Right click (no drag; a right drag pans) on a segment picks it alone and
+    opens its menu: the layers right there ((none), the Work layers, the
+    current one checked). Several segments: Properties.
   - **Properties** (top of the left column): the selection's properties.
     Segments: Net, Layer (choice), Length. Points: Net, Kind
     (point / via / pad / pad via), X, Y (editable unless an end), Layers
