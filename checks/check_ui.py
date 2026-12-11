@@ -54,6 +54,13 @@ want_split, want_left = w.splitter.sizes(), w.left.sizes()
 w.scope.others.setExpanded(False); w.netpick.sandbox.setExpanded(False)
 w.scope.filter.setText("U"); w.netpick.filter.setText("DQ")
 w.act_copper.setChecked(False)
+w.pad_mode.setCurrentIndex(w.pad_mode.findData("copper")); app.processEvents()
+from view.sandbox_view import THROUGH_PAD   # noqa: E402
+u6b8 = next(p for p in w.board.footprints["U6"].pads if p.number == "B8")
+check(w.view.pad_colors == "copper" and w.view.pad_color(u6b8, w.board) == (200, 52, 52),
+      "copper colors: an F.Cu pad in F.Cu's color")
+tht = next((p for f in w.board.footprints.values() for p in f.pads if len(p.layers) > 2), None)
+check(tht is None or w.view.pad_color(tht, w.board) == THROUGH_PAD, "a through-hole pad in its own color")
 w.select_net("/DDR3_DQ8")
 w.view.zoom_box(195, 80, 215, 90); app.processEvents()
 want_box = w.view.visible_box()
@@ -72,6 +79,7 @@ check(not w.scope.others.isExpanded() and w.scope.sandbox.isExpanded(), "Import 
 check(not w.netpick.sandbox.isExpanded() and w.netpick.others.isExpanded(), "Nets: Sandbox folded, Others open")
 check(w.scope.filter.text() == "U" and w.netpick.filter.text() == "DQ", "filters")
 check(not w.act_copper.isChecked() and w.act_lines.isChecked() and not w.view.show_copper, "toggles")
+check(w.pad_mode.currentData() == "copper" and w.view.pad_colors == "copper", "pad colors mode kept")
 check(w.view.selected == {"/DDR3_DQ8"}, f"selected net {w.view.selected!r}")
 check(close_box(w.view.visible_box(), want_box), f"camera {w.view.visible_box()} ~ {want_box}")
 

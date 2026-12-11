@@ -56,6 +56,7 @@ LINE_DEFAULT = (200, 200, 200)
 VIA_COLOR = (170, 170, 170)
 PICKED = QColor(255, 230, 0)            # a selected object
 SWAPPED = (255, 150, 0)                 # the ring of a pad whose net a local swap changed
+THROUGH_PAD = (227, 183, 46)            # a pad on every copper layer, in copper colors (KiCad's "through-hole pads")
 OUTLINE_PX = 4                          # the layer outline: this many pixels on each side of the line
 VIA_MARK_R = 0.22                       # mm, the ring of a via point
 PICK_PX = 5                             # how close (pixels) a click must be to a line or a point
@@ -131,6 +132,7 @@ class SandboxView(QGraphicsView):
         self.shown_layers = None        # layers whose outlines are drawn (Work layers, eye open); None = all
         self.index = {}                 # line key -> line index
         self.swapped_pads = set()       # pad ids ("U6.B8") whose net a local swap changed: ringed
+        self.pad_colors = "net"         # "net": the netclass colors; "copper": the pad's copper layer color
         self._pair = []                 # the segments picked with Shift, in order (at most 2)
         self.show_copper, self.show_lines = True, True
         self.highlight = None
@@ -184,7 +186,7 @@ class SandboxView(QGraphicsView):
         for f in fps:
             for p in f.pads:
                 self.pads.append(p)
-                col = board.color_of(p.net) or PAD_DEFAULT
+                col = self.pad_color(p, board)
                 if col not in brushes:
                     brushes[col] = QBrush(_qc(col, 230))
                 if p.shape == "circle":
@@ -211,6 +213,13 @@ class SandboxView(QGraphicsView):
         r = QRectF(box[0], box[1], box[2] - box[0], box[3] - box[1])
         sc.setSceneRect(r.adjusted(-300, -300, 300, 300))     # room to pan
         self.set_lines(lines)
+
+    def pad_color(self, p, board):
+        if self.pad_colors == "copper":
+            if len(p.layers) == 1:
+                return self.layer_colors.get(p.layers[0]) or LAYER_COLORS.get(p.layers[0], OTHER_COPPER)
+            return THROUGH_PAD if p.layers else PAD_DEFAULT
+        return board.color_of(p.net) or PAD_DEFAULT
 
     def set_lines(self, lines):
         """(Re)draw only the connection lines, the selection and its points."""

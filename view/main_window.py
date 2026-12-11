@@ -23,7 +23,7 @@ import shutil
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap
-from PySide6.QtWidgets import (QColorDialog, QMenu, QMessageBox, QFileDialog, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QSplitter,
+from PySide6.QtWidgets import (QColorDialog, QComboBox, QMenu, QMessageBox, QFileDialog, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QSplitter,
                                QToolBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import app_settings
@@ -153,6 +153,12 @@ class MainWindow(QMainWindow):
         self.act_lines = QAction("Lines", self, checkable=True, checked=True)
         self.act_lines.toggled.connect(self.view.set_lines_visible)
         tb.addSeparator(); tb.addAction(self.act_copper); tb.addAction(self.act_lines)
+        self.pad_mode = QComboBox()
+        self.pad_mode.addItem("Pads: net colors", "net")
+        self.pad_mode.addItem("Pads: copper colors", "copper")
+        self.pad_mode.setToolTip("pads in their net(class) colors, or in their copper layer's color as in KiCad")
+        self.pad_mode.currentIndexChanged.connect(self._pad_mode_changed)
+        tb.addWidget(self.pad_mode)
         self.source_label = QLabel()
         tb.addSeparator()
         self.act_apply = tb.addAction("Apply swaps to KiCad", self.apply_swaps_to_kicad)
@@ -619,7 +625,12 @@ class MainWindow(QMainWindow):
     def line_ends(self, l):
         return f"{self.pad_text(l.a)} \u2192 {self.pad_text(l.b)}"
 
-        # ---- local swaps ----
+    def _pad_mode_changed(self):
+        self.view.pad_colors = self.pad_mode.currentData() or "net"
+        if self.board:
+            self.refresh()
+
+    # ---- local swaps ----
     def _apply_local_swaps(self):
         """The drawn board: KiCad's with the session's swaps; the swapped pads ringed."""
         kb, swaps = self.kicad_board, self.session.swaps
@@ -1014,6 +1025,7 @@ class MainWindow(QMainWindow):
                 "layers_panel_open": self.layers.is_open,
                 "filters": {"scope": self.scope.filter.text(), "nets": self.netpick.filter.text()},
                 "copper": self.act_copper.isChecked(), "lines": self.act_lines.isChecked(),
+                "pad_colors": self.pad_mode.currentData(),
                 "view_box": self.view.visible_box() if self.board else None,
                 "selected": sorted(self.view.selected)}
 
@@ -1057,6 +1069,8 @@ class MainWindow(QMainWindow):
                 picker.set_folded(folded[key])
             if isinstance(filters.get(key), str):
                 picker.filter.setText(filters[key])
+        if d.get("pad_colors") in ("net", "copper"):
+            self.pad_mode.setCurrentIndex(self.pad_mode.findData(d["pad_colors"]))
         for act, key in ((self.act_copper, "copper"), (self.act_lines, "lines")):
             if isinstance(d.get(key), bool):
                 act.setChecked(d[key])

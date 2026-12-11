@@ -147,6 +147,10 @@ Two parts, a splitter:
     around it. Nets only: Net, Class, Points. Different values show
     `<mixed>`; a new value goes to every selected object, one undo step.
     Objects of different kinds: only their count, no properties.
+  - **Pad colors** (toolbar): "net colors" (the netclass colors, as
+    before) or "copper colors" (the pad's copper layer: F.Cu red, B.Cu
+    blue...; a pad on every layer in KiCad's through-hole gold). Kept in
+    ui.json.
   - **Layers** panel floating over the Sandbox view (top right, folds to
     its title bar): "Work layers" (eyes, own order, virtual layers) and
     "Others" (the board's layers in KiCad's order, with the board's names:
