@@ -6,12 +6,16 @@
 # An editable field, changed, emits `edited(name, value)`: the window applies
 # the value to every selected object (one undo step).
 # Field kinds: "text" (read-only), "float" (a number field), "choice" (a list).
+# A float field with a `step` is a spin box (arrows, wheel, up / down keys):
+# each step applies at once; <mixed> sits just under its range, so the first
+# step up gives the lowest value. The edited field keeps the focus after the
+# form is rebuilt, so the arrows can be pressed on.
 
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QDoubleValidator
-from PySide6.QtWidgets import (QComboBox, QFormLayout, QFrame, QLabel, QLineEdit, QScrollArea, QSizePolicy,
+from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QLabel, QLineEdit, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
 
 MIXED = "<mixed>"
@@ -26,6 +30,11 @@ class Field:
     choices: list = field(default_factory=list)     # choice: [(value, text), ...]
     editable: bool = True
     fmt: str = "{:.3f}"         # float: how a value is shown
+    step: float = 0.0           # float: > 0 makes it a spin box with arrows
+    lo: float = 0.0             # the spin box's range
+    hi: float = 1e6
+    decimals: int = 3
+    suffix: str = ""
 
     def common(self):
         """The one value of all objects, or MIXED (no objects: "")."""
@@ -58,10 +67,12 @@ class PropertiesPanel(QWidget):
         self.form = QFormLayout(self.form_host)
         self.form.setContentsMargins(0, 0, 0, 0)
         self.form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        self.form.setRowWrapPolicy(QFormLayout.DontWrapRows)
         lay.addWidget(self.form_host)
         lay.addStretch(1)
         self.widgets = {}               # name -> editor / label (checks use it)
         self.fields = []
+        self._refocus = None            # the field edited last: focused again after the rebuild
 
     def show_fields(self, summary, fields=()):
         self.summary.setText(summary)
@@ -70,10 +81,29 @@ class PropertiesPanel(QWidget):
         self.widgets, self.fields = {}, list(fields)
         for f in self.fields:
             self.form.addRow(f.label, self._editor(f))
+        e = self.widgets.get(self._refocus)
+        self._refocus = None
+        if isinstance(e, QDoubleSpinBox) and e.isEnabled():
+            e.setFocus()
 
     def _editor(self, f):
         cur = f.common()
-        if f.kind == "float" and f.editable:
+        if f.kind == "float" and f.editable and f.step > 0:
+            e = QDoubleSpinBox()
+            e.setDecimals(f.decimals)
+            e.setSingleStep(f.step)
+            e.setSuffix(f.suffix)
+            e.setKeyboardTracking(False)        # typing applies on Enter / leaving, the arrows at once
+            e.setAccelerated(True)
+            if cur == MIXED:
+                e.setRange(f.lo - f.step, f.hi)
+                e.setSpecialValueText(MIXED)    # shown at the minimum
+                e.setValue(f.lo - f.step)
+            else:
+                e.setRange(f.lo, f.hi)
+                e.setValue(float(cur) if cur != "" else f.lo)
+            e.valueChanged.connect(lambda value, e=e, f=f: self._spin_done(e, f, value))
+        elif f.kind == "float" and f.editable:
             e = QLineEdit()
             v = QDoubleValidator(); v.setNotation(QDoubleValidator.StandardNotation)
             e.setValidator(v)
@@ -83,6 +113,10 @@ class PropertiesPanel(QWidget):
             e.editingFinished.connect(lambda e=e, f=f, shown=shown: self._float_done(e, f, shown))
         elif f.kind == "choice" and f.editable:
             e = QComboBox()
+            # long item texts must not widen the form past the panel (its right edge, the arrows, cut off)
+            e.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            e.setMinimumContentsLength(8)
+            e.setMinimumWidth(80)               # an explicit minimum: the layout ignores the size hint
             vals = [v for v, _ in f.choices]
             if cur == MIXED:
                 e.addItem(MIXED, None)
@@ -114,6 +148,14 @@ class PropertiesPanel(QWidget):
         except ValueError:
             return
         self._emit(f.name, value)
+
+    def _spin_done(self, e, f, value):
+        if value < f.lo - 1e-12:                # back down onto <mixed>: nothing to apply
+            return
+        if len(set(f.values)) == 1 and abs(f.values[0] - value) < 1e-9:
+            return
+        self._refocus = f.name
+        self._emit(f.name, round(value, f.decimals))
 
     def _emit(self, name, value):
         # later: the window rebuilds the form, which deletes the editor whose signal runs now

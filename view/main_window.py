@@ -33,7 +33,7 @@ from kicad.schematic import Schematic, SchematicError
 from kicad.pcbfile import load_pcb
 from model.connections import connection_lines, crossing_pairs, crossing_table
 from model.meander import meander_added
-from model.session import DEFAULT_CLASS, VIA_PARAMS, SandboxItem, Session, tune_error, tune_norm
+from model.session import DEFAULT_CLASS, TRACK_WIDTH_MIN, VIA_PARAMS, SandboxItem, Session, tune_error, tune_norm
 from model.swaps import apply_swaps, final_nets, rekey_paths
 from view.sandbox_view import LINE_DEFAULT, SandboxView
 from model.board import natural_key
@@ -659,9 +659,12 @@ class MainWindow(QMainWindow):
         out = [Field("tune", "Meander", "choice", ["on" if t else "" for t in tunes],
                      [("", "(none)"), ("on", "meander")])]
         if tunes and all(tunes):
-            out += [Field("tune_amp", "Amplitude, mm", "float", [t[0] for t in tunes]),
-                    Field("tune_spacing", "Spacing, mm", "float", [t[1] for t in tunes]),
-                    Field("tune_corner", "Corner, %", "float", [tune_norm(t)[2] for t in tunes])]
+            out += [Field("tune_amp", "Amplitude, mm", "float", [t[0] for t in tunes],
+                          step=0.05, lo=TRACK_WIDTH_MIN, hi=50.0),
+                    Field("tune_spacing", "Spacing, mm", "float", [t[1] for t in tunes],
+                          step=0.05, lo=TRACK_WIDTH_MIN, hi=50.0),
+                    Field("tune_corner", "Corner, %", "float", [tune_norm(t)[2] for t in tunes],
+                          fmt="{:.0f}", step=10, lo=0.0, hi=100.0, decimals=0)]
         return out
 
     def _tune_menu(self, menu, tunes):

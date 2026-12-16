@@ -133,7 +133,8 @@ Two parts, a splitter:
     length is measured on the polyline (less than n x A). A new meander
     takes 100 %; an old [amplitude, spacing] one reads as 0 %. Set in the Selection tab
     ("Meander" (none) / meander; with all picked segments tuned: Amplitude,
-    Spacing, Corner editable) or the segment menu (Add meander / Remove meander);
+    Spacing, Corner as spin boxes: the arrows, wheel or up / down keys apply
+    each step at once, one undo step each) or the segment menu (Add meander / Remove meander);
     a new one takes the Project tab's "New meander" values. "Length, mm"
     shows the tuned length and the delta ("21.216  (+13.600 mm)"; several
     segments: "Length (sum)", their sum and what their meanders add);

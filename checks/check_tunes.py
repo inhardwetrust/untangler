@@ -85,24 +85,29 @@ paths = [it for it in v.line_items[k].items if isinstance(it, QGraphicsPathItem)
 check(len(paths) >= 2 and paths[0].path().elementCount() == len(meander_points(195, 70, 205, 70, 0.8, 0.5)),
       f"drawn as the meander polyline (track + line: {len(paths)})")
 # edit amplitude / spacing
-P.widgets["tune_amp"].setText("1.2"); P.widgets["tune_amp"].editingFinished.emit(); app.processEvents()
+P.widgets["tune_amp"].setValue(1.2); app.processEvents()
 check(line().seg_tunes()[1] == (1.2, 0.5, 0.0), f"amplitude edited: {line().seg_tunes()[1]}")
-P.widgets["tune_spacing"].setText("0.4"); P.widgets["tune_spacing"].editingFinished.emit(); app.processEvents()
+P.widgets["tune_spacing"].setValue(0.4); app.processEvents()
 check(line().seg_tunes()[1] == (1.2, 0.4, 0.0), "spacing edited")
-P.widgets["tune_spacing"].setText("0"); P.widgets["tune_spacing"].editingFinished.emit(); app.processEvents()
-check(line().seg_tunes()[1] == (1.2, 0.4, 0.0), "a bad spacing refused")
+check(P.widgets["tune_spacing"].minimum() == 0.01 and P.widgets["tune_corner"].maximum() == 100,
+      "the boxes stop at their range (spacing >= 0.01, corner <= 100)")
 check(w.session.tune_default == (0.8, 0.5, 0.0), "the defaults stay")
+# the arrows: one step up, applied at once, the box keeps the focus
+P.widgets["tune_amp"].setFocus(); P.widgets["tune_amp"].stepUp(); app.processEvents(); app.processEvents()
+check(line().seg_tunes()[1][0] == 1.25 and P.widgets["tune_amp"].hasFocus(), f"arrow up: {line().seg_tunes()[1]}")
+P.widgets["tune_amp"].stepDown(); app.processEvents(); app.processEvents()
+check(line().seg_tunes()[1][0] == 1.2, "arrow down")
 # rounded corners: shorter than square, smooth; back to square
-P.widgets["tune_corner"].setText("100"); P.widgets["tune_corner"].editingFinished.emit(); app.processEvents()
+P.widgets["tune_corner"].setValue(100); app.processEvents()
 t = line().seg_tunes()[1]
 add = meander_added(10, *t)
 check(t == (1.2, 0.4, 100.0) and 0 < add < meander_steps(10, 0.4) * 1.2, f"corner 100 %: {t}, adds {add:.3f}")
 check(P.widgets["length"].text() == f"{10 + add:.3f}  (+{add:.3f} mm)", f"its delta: {P.widgets['length'].text()}")
 pts = meander_points(0, 0, 10, 0, *t)
 check(len(pts) > 4 * meander_steps(10, 0.4) and abs(polyline_length(pts) - 10 - add) < 1e-9, "drawn with arcs")
-P.widgets["tune_corner"].setText("150"); P.widgets["tune_corner"].editingFinished.emit(); app.processEvents()
-check(line().seg_tunes()[1][2] == 100.0, "corner over 100 % refused")
-P.widgets["tune_corner"].setText("0"); P.widgets["tune_corner"].editingFinished.emit(); app.processEvents()
+P.widgets["tune_corner"].setValue(150); app.processEvents()
+check(line().seg_tunes()[1][2] == 100.0, "corner over 100 %: the box stops at 100")
+P.widgets["tune_corner"].setValue(0); app.processEvents()
 # an old two-value meander reads as square
 s0 = Session(path="x"); s0.set_path("A", "B", [(1, 2)], [], [], [], [None, (1.0, 0.4)])
 check(s0.paths["A|B"][5] == [None, (1.0, 0.4, 0.0)], "an old [a, s] meander: corner 0")
