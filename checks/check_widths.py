@@ -53,7 +53,7 @@ for net in ("/DDR3_DQ8", "/DDR3_DQ9", "/DDR3_DQ0"):
 app.processEvents()
 
 # the Defines tab: Default always, its width = Project's
-check([w.top_tabs.tabText(i) for i in range(w.top_tabs.count())] == ["Selection", "Project", "Defines"], "three tabs")
+check([w.top_tabs.tabText(i) for i in range(w.top_tabs.count())] == ["Selection", "Project", "Defines", "Diff pairs"], "the tabs")
 check(D.class_names() == ["Default"] and T.item(0, 1).text() == "0.100", "only Default, 0.100")
 T.selectRow(0); app.processEvents()
 check(not D.remove_btn.isEnabled(), "Default cannot be removed")

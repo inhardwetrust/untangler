@@ -121,6 +121,20 @@ Two parts, a splitter:
     a class shows it in its Nets row ("[fine 0.080]"). A net's segments
     with a layer are drawn at its class's width. Kept in session.toml as
     `[[width_classes]]` and `[[net_width_class]]`. Not on the undo stack.
+  - **Diff pairs** (tab "Diff pairs"): a table Name / Net 1 / Net 2 / Gap.
+    Gap is KiCad's diff pair gap: the space between the tracks' edges (so
+    the centers are gap + (w1 + w2) / 2 apart). Add ("DP1"..., nets to
+    choose: a combo over the board's nets, type to search), Remove, Find
+    _P / _N (every two nets named alike but for _P / _N or + / -, in no
+    pair yet). A net is in one pair at most; the same net twice, a taken
+    name or a bad gap are refused. The pair's lines are not drawn as one:
+    where a segment of one net and one of the other on the same layer (or
+    both without a layer) run with their centers no farther apart than gap
+    + (w1 + w2) / 2 + tolerance (Project tab, "Diff pair tolerance", 0.05),
+    a see-through zigzag joins them (one sample every center distance,
+    a0 -> b1 -> a2 ...: see model/pairs.py). When one net of a pair is
+    picked, its partner is drawn highlighted too (thick, no points) and the
+    pair's zigzags go. Kept in session.toml: `dp_tolerance`, `[[diff_pairs]]`.
   - **Via classes** (through vias only): Diameter (copper), Hole,
     Clearance, mm (KiCad's names). "Default" is the Project tab's "Default
     via" (0.4 / 0.25 / 0.1, KiCad's netclass defaults), also shown and

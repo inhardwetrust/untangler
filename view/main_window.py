@@ -39,6 +39,8 @@ from model.board import natural_key
 from view.layers_panel import LayersPanel
 from view.section import Section
 from view.defines_tab import DefinesTab
+from view.diff_pairs_tab import DiffPairsTab
+from model.pairs import find_pairs
 from view.project_prefs import ProjectPrefs
 from view.properties import MIXED as MIXED_NETS, Field, PropertiesPanel
 from view.scope_tree import swatch_icon, Entry, FolderPicker
@@ -129,6 +131,12 @@ class MainWindow(QMainWindow):
         dv.add_requested.connect(self.add_via_class)
         dv.remove_requested.connect(self.remove_via_classes)
         self.top_tabs.addTab(self.defines, "Defines")
+        self.pairs_tab = DiffPairsTab()
+        self.pairs_tab.edited.connect(self.edit_diff_pair)
+        self.pairs_tab.add_requested.connect(self.add_diff_pair)
+        self.pairs_tab.remove_requested.connect(self.remove_diff_pairs)
+        self.pairs_tab.find_requested.connect(self.find_diff_pairs)
+        self.top_tabs.addTab(self.pairs_tab, "Diff pairs")
         self.top_tabs.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
         self.scope.tree.setHeaderLabels(["Name", ""])
         self.netpick.tree.setHeaderLabels(["Name", ""])
@@ -1107,6 +1115,8 @@ class MainWindow(QMainWindow):
         self.view.width_of = ses.width_of
         self.view.class_width = ses.class_width
         self.view.via_params = ses.via_params
+        self._apply_pairs()
+        self._fill_pairs()
         self.prefs.set_values(ses)
         self._fill_defines()
         self.view.layer_order = [x.ref for x in ses.layers]
@@ -1207,7 +1217,61 @@ class MainWindow(QMainWindow):
             self.view.track_width = float(value)
         elif name.startswith("via_"):
             return self.set_via_param(DEFAULT_CLASS, VIA_PARAMS.index(name[4:]), value)
+        elif name == "dp_tolerance":
+            self.session.dp_tolerance = float(value)
+            return self._pairs_changed(f"diff pair tolerance {value} mm")
         self._widths_changed(f"{name} = {value}")
+
+    # ---- diff pairs (Diff pairs tab) ----
+    def board_nets(self):
+        """Every net on the board's pads (no "unconnected-..."), in natural order."""
+        if not self.board:
+            return []
+        nets = {p.net for f in self.board.footprints.values() for p in f.pads
+                if p.net and not p.net.startswith("unconnected-")}
+        return sorted(nets, key=natural_key)
+
+    def _fill_pairs(self):
+        self.pairs_tab.set_pairs(self.session.diff_pairs, self.board_nets())
+
+    def _apply_pairs(self):
+        self.view.diff_pairs = [(p, n, gap) for _, p, n, gap in self.session.diff_pairs if p and n]
+        self.view.dp_tolerance = self.session.dp_tolerance
+
+    def _pairs_changed(self, message="", error=""):
+        err = self.session.save()
+        self._fill_pairs()
+        self.prefs.set_values(self.session)
+        self._apply_pairs()
+        self.view.set_lines(self.view.lines)        # partners' highlight, the zigzags
+        msg = f"session not saved: {err}" if err else error or message
+        if msg:
+            self.statusBar().showMessage(msg)
+
+    def edit_diff_pair(self, name, what, value):
+        err = self.session.edit_diff_pair(name, what, value)
+        self._pairs_changed(f"{name}: {what} = {value}", f"not changed: {err}" if err else "")
+
+    def add_diff_pair(self):
+        name, err = self.session.add_diff_pair()
+        self._pairs_changed(f"diff pair {name} added: choose its nets", err)
+
+    def remove_diff_pairs(self, names):
+        self.session.remove_diff_pairs(names)
+        self._pairs_changed(f"removed: {', '.join(names)}")
+
+    def find_diff_pairs(self):
+        taken = {x for d in self.session.diff_pairs for x in d[1:3] if x}
+        added = []
+        for name, p, n in find_pairs(self.board_nets(), taken):
+            base, k = name, 2
+            while name in self.session.diff_pair_names():
+                name, k = f"{base}_{k}", k + 1
+            got, err = self.session.add_diff_pair(p, n, name)
+            if got:
+                added.append(got)
+        self._pairs_changed(f"found {len(added)} pair{'s' if len(added) != 1 else ''}: {', '.join(added)}"
+                            if added else "no new _P / _N pairs")
 
     # ---- via classes (Defines tab; Default: Project tab; points: Selection tab) ----
     def set_via_param(self, name, idx, value):

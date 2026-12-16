@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsLineItem, QGraphic
                                QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView)
 
 from model.board import union_box
+from model.pairs import coupled_runs, zigzag
 from model.connections import (insert_point, join_values, point_inserted, point_removed, points_after_segment_move,
                                remove_point, split_values)
 
@@ -67,6 +68,7 @@ THROUGH_PAD = (227, 183, 46)            # a pad on every copper layer, in copper
 TRACK_ALPHA = 200                       # a segment with a layer: its track, in the layer's color
 VIA_DEFAULT = (0.4, 0.25, 0.1)          # mm: diameter, drill, clearance when no via_params is given
 CLEARANCE_RGB = (200, 200, 200)         # the clearance circle around a via point
+COUPLED_RGB, COUPLED_ALPHA = (255, 255, 255), 150   # the zigzag between two coupled segments of a pair
 PICK_PX = 5                             # how close (pixels) a click must be to a line or a point
 HANDLE_PX = 4                           # half size of a point's square
 DRAG_PX = 3                             # a segment drag starts after this many pixels
@@ -167,12 +169,16 @@ class SandboxView(QGraphicsView):
         self.copper_items, self.line_items = [], []
         self.handles = []               # (item, line index, point index)
         self.selected = set()           # the selected nets
+        self.pair_glow = set()          # the pair partners of the selected nets: drawn highlighted too
         self.objects = set()            # ("seg" | "pt", line key, index) of the selected nets' lines
         self.layer_colors = {}          # layer name -> (r, g, b): the track of a segment on it
         self.track_width = 0.1          # mm: a segment with a layer is drawn as a track this wide
         self.width_of = None            # f(net) -> mm: the net's width class; None: track_width for all
         self.class_width = None         # f(width class) -> mm: a segment's own class
         self.via_params = None          # f(via class) -> (diameter, drill, clearance) mm; "" = Default
+        self.diff_pairs = []            # [(net p, net n, gap mm)]: both nets chosen
+        self.dp_tolerance = 0.05        # mm: coupled while centers <= gap + (w1 + w2) / 2 + this
+        self.pair_items = []            # the zigzags drawn
         self.shown_layers = None        # layers whose outlines are drawn (Work layers, eye open); None = all
         self.layer_order = []           # Work layers, top of the list first: how segments stack
         self.index = {}                 # line key -> line index
@@ -211,6 +217,7 @@ class SandboxView(QGraphicsView):
         sc = self.scene()
         sc.clear()
         self._pad_mark = None                   # cleared with the scene
+        self.pair_items = []
         keep_pad = self.picked_pad
         self.board, self.pads, self.pad_texts, self.nc_pads = board, [], [], []
         self.pad_items, self.hidden_pads = [], set()
@@ -405,10 +412,61 @@ class SandboxView(QGraphicsView):
         self.line_items = []
         self.lines = list(lines)
         self.index = {l.key: k for k, l in enumerate(self.lines)}
+        self.pair_glow = self._partners(self.selected)
         self.objects = {o for o in self.objects if self._valid(o)}
         for k, l in enumerate(self.lines):
             self.line_items.append(self._line_items(k))
         self._handles()
+        self.draw_couplings()
+
+    # ---- diff pairs ----
+    def _partners(self, nets):
+        """The other nets of the pairs the given nets are in (not given themselves)."""
+        out = set()
+        for p, n, _ in self.diff_pairs:
+            if p in nets and n not in nets:
+                out.add(n)
+            if n in nets and p not in nets:
+                out.add(p)
+        return out
+
+    def draw_couplings(self):
+        """Zigzags where two segments of a pair run coupled; not for a pair with a picked net (that one
+        is highlighted instead). Only drawn segments count (a hidden layer's do not)."""
+        sc = self.scene()
+        for it in self.pair_items:
+            sc.removeItem(it)
+        self.pair_items = []
+        if not self.show_lines:
+            return
+        pen = QPen(_qc(COUPLED_RGB, COUPLED_ALPHA), 1.2)
+        pen.setCosmetic(True)
+        for p, n, gap in self.diff_pairs:
+            if p in self.selected or n in self.selected:
+                continue
+            segs = {p: [], n: []}
+            for l in self.lines:
+                if l.net in segs:
+                    lay, wid = l.seg_layers(), l.seg_widths()
+                    for s, seg in enumerate(l.segments()):
+                        if self.layer_shown(lay[s]):
+                            segs[l.net].append((seg, lay[s], self.seg_width(l.net, wid[s])))
+            for sa, la, wa in segs[p]:
+                for sb, lb, wb in segs[n]:
+                    if la != lb:
+                        continue
+                    centers = gap + (wa + wb) / 2
+                    for run in coupled_runs(sa, sb, centers + self.dp_tolerance, max(0.05, centers)):
+                        pts = zigzag(run)
+                        path = QPainterPath(QPointF(*pts[0]))
+                        for q in pts[1:]:
+                            path.lineTo(QPointF(*q))
+                        it = QGraphicsPathItem(path)
+                        it.setPen(pen); it.setBrush(Qt.NoBrush)
+                        it.setZValue(Z_LINE + 0.44)
+                        it.setData(0, "coupling")
+                        sc.addItem(it)
+                        self.pair_items.append(it)
 
     def _valid(self, o):
         k = self.index.get(o[1])
@@ -420,7 +478,7 @@ class SandboxView(QGraphicsView):
     def _line_items(self, k):
         l = self.lines[k]
         col = (self.board.color_of(l.net) if self.board else None) or LINE_DEFAULT
-        sel = l.net in self.selected
+        sel = l.net in self.selected or l.net in self.pair_glow     # a picked net's pair partner: highlighted too
         w = 3 if sel else 0
         z = Z_SELECTED if sel else Z_LINE              # picked nets over all; inside each band: by layer
         pen = self._pen(col, 255, w, True)
@@ -554,14 +612,18 @@ class SandboxView(QGraphicsView):
             self.pick_pad("")
         new = {n for n in nets if n}
         objs = set(objects)
-        changed = new ^ self.selected
+        glow = self._partners(new)
+        changed = (new ^ self.selected) | (glow ^ self.pair_glow)
         keys = {o[1] for o in objs ^ self.objects}
         self.selected = new
+        self.pair_glow = glow
         self.objects = {o for o in objs if self._valid(o)}
         for k, l in enumerate(self.lines):
             if l.net in changed or l.key in keys:
                 self._redraw_line(k)
         self._handles()
+        if changed and self.diff_pairs:
+            self.draw_couplings()
 
     def select_nets(self, nets):
         """Show `nets` selected (thick lines, their points as squares); empty clears.
@@ -633,6 +695,7 @@ class SandboxView(QGraphicsView):
             for it in g.items:
                 it.setVisible(self.show_lines)
         self._handles()
+        self.draw_couplings()
 
     # ---- picking (in pixels) ----
     def _px(self, x, y):

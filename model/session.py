@@ -42,6 +42,13 @@
 #   drill = 0.2
 #   clearance = 0.1
 #
+#   dp_tolerance = 0.05                # (top level) Project: how much farther than its gap a pair still couples
+#   [[diff_pairs]]                     # the Diff pairs tab, in order
+#   name = "DQS0"
+#   p = "/DDR3_DQS0_P"                 # the two nets ("" = not chosen yet)
+#   n = "/DDR3_DQS0_N"
+#   gap = 0.1                          # mm, edge to edge (KiCad's diff pair gap)
+#
 #   [[net_width_class]]                # a net's width class (absent: "Default")
 #   net = "/DDR3_DQ8"
 #   class = "fine"
@@ -127,6 +134,8 @@ DEFAULT_TRACK_WIDTH = 0.1          # mm: the draft width (the final widths come 
 TRACK_WIDTH_MIN, TRACK_WIDTH_MAX = 0.01, 5.0
 DEFAULT_VIA = (0.4, 0.25, 0.1)     # mm: diameter (copper), drill (hole), clearance; KiCad's netclass defaults
 VIA_PARAMS = ("diameter", "drill", "clearance")
+DEFAULT_DP_GAP = 0.1               # mm, edge to edge
+DEFAULT_DP_TOLERANCE = 0.05        # mm
 DEFAULT_CLASS = "Default"          # the width class every net has unless given another; its width: track_width
 
 
@@ -150,6 +159,8 @@ class Session:
     width_classes: dict = field(default_factory=dict)    # name -> mm, besides "Default", in order
     via_default: tuple = DEFAULT_VIA                     # the Default via class (Project tab)
     via_classes: dict = field(default_factory=dict)      # name -> (diameter, drill, clearance), besides Default
+    diff_pairs: list = field(default_factory=list)       # [name, net p, net n, gap mm], in order
+    dp_tolerance: float = DEFAULT_DP_TOLERANCE           # mm: coupled while no farther than gap + this
     net_width: dict = field(default_factory=dict)        # net -> width class name (absent: "Default")
     hidden_classes: list = field(default_factory=list)
     layers: list = field(default_factory=list)           # SandboxItem: the Work layers, in order
@@ -272,6 +283,61 @@ class Session:
                 self.paths[key] = tuple(v)
             else:
                 del self.paths[key]
+
+    # ---- diff pairs (the Diff pairs tab) ----
+    def diff_pair_names(self):
+        return [d[0] for d in self.diff_pairs]
+
+    def add_diff_pair(self, p="", n="", name=None, gap=DEFAULT_DP_GAP):
+        """A new pair (a free name "DP1"... when none given). (name, error)."""
+        if name is None:
+            k = 1
+            while f"DP{k}" in self.diff_pair_names():
+                k += 1
+            name = f"DP{k}"
+        name = name.strip()
+        if not name or name in self.diff_pair_names():
+            return "", f"'{name}' exists" if name else "empty name"
+        for net in (p, n):
+            if net and self.pair_of(net) is not None:
+                return "", f"{net} is in {self.pair_of(net)[0]} already"
+        if p and p == n:
+            return "", "two different nets"
+        self.diff_pairs.append([name, p, n, float(gap)])
+        return name, ""
+
+    def remove_diff_pairs(self, names):
+        self.diff_pairs = [d for d in self.diff_pairs if d[0] not in set(names)]
+
+    def pair_of(self, net):
+        """The pair [name, p, n, gap] a net is in, or None."""
+        return next((d for d in self.diff_pairs if net and net in (d[1], d[2])), None)
+
+    def edit_diff_pair(self, name, what, value):
+        """what: "name" | "p" | "n" | "gap". An error text or ""."""
+        d = next((d for d in self.diff_pairs if d[0] == name), None)
+        if d is None:
+            return "no such pair"
+        if what == "name":
+            value = str(value).strip()
+            if value != name and (not value or value in self.diff_pair_names()):
+                return f"'{value}' exists" if value else "empty name"
+            d[0] = value
+        elif what in ("p", "n"):
+            value = str(value)
+            other = d[2] if what == "p" else d[1]
+            if value and value == other:
+                return "two different nets"
+            if value and self.pair_of(value) not in (None, d):
+                return f"{value} is in {self.pair_of(value)[0]} already"
+            d[1 if what == "p" else 2] = value
+        elif what == "gap":
+            if not 0 < float(value) <= TRACK_WIDTH_MAX:
+                return f"gap 0..{TRACK_WIDTH_MAX} mm"
+            d[3] = float(value)
+        else:
+            return "unknown field"
+        return ""
 
     # ---- via classes (Defines; Default: the Project tab) ----
     def via_class_names(self):
@@ -529,6 +595,12 @@ class Session:
                 vp = tuple(float(it[k]) for k in VIA_PARAMS)
                 if name and name != DEFAULT_CLASS and not via_error(vp):
                     s.via_classes[name] = vp
+            tol = float(d.get("dp_tolerance", DEFAULT_DP_TOLERANCE))
+            s.dp_tolerance = tol if 0 <= tol <= TRACK_WIDTH_MAX else DEFAULT_DP_TOLERANCE
+            for it in d.get("diff_pairs", []):
+                name, gap = str(it["name"]).strip(), float(it.get("gap", DEFAULT_DP_GAP))
+                if name and name not in s.diff_pair_names() and 0 < gap <= TRACK_WIDTH_MAX:
+                    s.diff_pairs.append([name, str(it.get("p", "")), str(it.get("n", "")), gap])
             for it in d.get("net_width_class", []):
                 if str(it["class"]) in s.width_classes:
                     s.net_width[str(it["net"])] = str(it["class"])
@@ -549,6 +621,7 @@ class Session:
         out = [f"version = {FORMAT_VERSION}", f"margin = {self.margin!r}", f"track_width = {self.track_width!r}",
                "hidden_classes = [" + ", ".join(q(c) for c in self.hidden_classes) + "]"] + \
               [f"via_{k} = {self.via_default[i]!r}" for i, k in enumerate(VIA_PARAMS)] + \
+              [f"dp_tolerance = {self.dp_tolerance!r}"] + \
               (["layers_set = true"] if self.layers_set else []) + [""]
         for it in self.sandbox:
             out += ["[[sandbox]]", f"ref = {q(it.ref)}", f"visible = {b(it.visible)}", ""]
@@ -564,6 +637,8 @@ class Session:
             out += ["[[width_classes]]", f"name = {q(name)}", f"width = {wd!r}", ""]
         for name, vp in self.via_classes.items():
             out += ["[[via_classes]]", f"name = {q(name)}"] + [f"{k} = {vp[i]!r}" for i, k in enumerate(VIA_PARAMS)] + [""]
+        for name, p, n, gap in self.diff_pairs:
+            out += ["[[diff_pairs]]", f"name = {q(name)}", f"p = {q(p)}", f"n = {q(n)}", f"gap = {gap!r}", ""]
         for net in sorted(self.net_width):
             out += ["[[net_width_class]]", f"net = {q(net)}", f"class = {q(self.net_width[net])}", ""]
         for a, b2 in self.swaps:
