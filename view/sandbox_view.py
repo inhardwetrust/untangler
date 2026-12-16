@@ -141,6 +141,7 @@ class SandboxView(QGraphicsView):
     selection_changed = Signal()        # nets or objects changed by the mouse / keys
     segment_menu = Signal(str, int, QPoint)   # a right click on a segment: line key, segment, global pos
     pad_menu = Signal(str, QPoint)            # a right click on a KiCad pad (no line there): "U6.B8", global pos
+    point_menu = Signal(str, int, QPoint)     # a right click on a point (a shown handle): line key, index in points()
     via_menu = Signal(str, QPoint)            # a right click on a KiCad via (no line there): its key, global pos
     path_changed = Signal(str, str, list, list, list, list)   # a, b, points from a, segment layers, widths, point vias
 
@@ -759,8 +760,21 @@ class SandboxView(QGraphicsView):
         super().mousePressEvent(event)
 
     def right_click(self, pos):
-        """A right click (not a pan) at a pixel position: on a segment, pick it alone and ask for its menu;
-        else on a KiCad pad, pick the pad and ask for its menu."""
+        """A right click (not a pan) at a pixel position: on a point (of a picked net), pick it alone (or
+        keep the picked points it is one of) and ask for its menu; on a segment, the same for the segment;
+        else on a KiCad via or pad, their menus."""
+        h = self.handle_at(pos)
+        if h is not None:
+            k, i = h
+            l = self.lines[k]
+            obj = ("pt", l.key, i)
+            picked = {o for o in self.objects if o[0] == "pt"}
+            if not (obj in picked and picked == self.objects):
+                self.set_selection([l.net], [obj])
+                self.net_clicked.emit(l.net)
+                self.selection_changed.emit()
+            self.point_menu.emit(l.key, i, self.viewport().mapToGlobal(pos.toPoint()))
+            return
         hit = self.line_at(pos)
         if hit is None:
             q = self.mapToScene(pos.toPoint())

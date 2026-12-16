@@ -146,6 +146,7 @@ class MainWindow(QMainWindow):
         self.view.selection_changed.connect(self._view_selection)
         self.view.segment_menu.connect(self.show_segment_menu)
         self.view.pad_menu.connect(lambda pid, gpos: self.pad_menu(pid).exec(gpos))
+        self.view.point_menu.connect(lambda key, i, gpos: self.point_menu(key, i).exec(gpos))
         self.view.via_menu.connect(lambda key, gpos: self.via_menu(key).exec(gpos))
         self.view.path_changed.connect(self.change_path)
         self.layers = LayersPanel(self.view)
@@ -598,6 +599,35 @@ class MainWindow(QMainWindow):
         self._seg_width_menu(menu, [l.seg_widths()[s]], "Width")
         menu.addSeparator()
         self._clear_actions(menu, l.net)
+        return menu
+
+    def point_menu(self, key, i):
+        """The right-click menu of a point (or of the picked points it is one of): its via class."""
+        menu = QMenu(self)
+        v = self.view
+        pts = [o for o in v.objects if o[0] == "pt"] or [("pt", key, i)]
+        objs = [(v.lines[v.index[o[1]]], o[2]) for o in pts if o[1] in v.index]
+        if not objs:
+            return menu
+        if len(objs) == 1:
+            l, j = objs[0]
+            kind = l.point_kinds()[j]
+            head = f"{l.net}  point {j}/{len(l.mid) + 1}  ({kind})" if 0 < j <= len(l.mid) else \
+                f"{l.net}  end {l.a if j == 0 else l.b}  ({kind})"
+        else:
+            nets = {l.net for l, _ in objs}
+            head = f"{len(objs)} points" + (f" of {next(iter(nets))}" if len(nets) == 1 else f" of {len(nets)} nets")
+        menu.addAction(head).setEnabled(False)
+        cur = {l.pt_vias()[j] for l, j in objs}
+        vias_now = sum(1 for l, j in objs if l.point_kinds()[j].endswith("via"))
+        menu.addSection("Via" + ("" if vias_now == len(objs) else
+                                 f"  (a via now: {vias_now} of {len(objs)}; kept for a layer change)"))
+        for value, text in self.via_choices():
+            a = menu.addAction(text)
+            a.setCheckable(True); a.setChecked(cur == {value})
+            a.triggered.connect(lambda _=False, value=value: self.edit_property("via", value))
+        menu.addSeparator()
+        menu.addAction("Edit via classes...", lambda: self.top_tabs.setCurrentWidget(self.defines))
         return menu
 
     def _seg_width_menu(self, menu, current, title):

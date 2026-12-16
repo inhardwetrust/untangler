@@ -88,6 +88,24 @@ check(l.pt_vias() == ["", "small", ""], f"the point keeps 'small' {l.pt_vias()}"
 k = v.index[key]
 check(pw() == [0.075, 0.075] and abs(clear()[0].rect().width() - (0.3 + 0.16)) < 1e-6, f"drawn at small's size {pw()}")
 
+# right click on the point: its menu with the via class
+got = []
+v.point_menu.disconnect()
+v.point_menu.connect(lambda key_, i_, gpos: got.append((key_, i_)))
+v.set_selection(["/DDR3_DQ8"], []); app.processEvents()
+v.centerOn(*mid); app.processEvents()
+v.right_click(QPointF(v.mapFromScene(QPointF(*mid))))
+check(got == [(key, 1)] and v.objects == {("pt", key, 1)}, f"right click on the point: picked, its menu asked ({got})")
+m = w.point_menu(key, 1)
+acts = [a for a in m.actions() if a.isCheckable()]
+check([a.text().split()[0] for a in acts] == ["Default", "small"] and acts[1].isChecked(), "menu: Default / small, small checked")
+acts[0].trigger(); app.processEvents()
+check(next(l for l in w.lines if l.net == "/DDR3_DQ8").pt_vias() == ["", "", ""], "menu: Default set")
+next(a for a in w.point_menu(key, 1).actions() if a.isCheckable() and a.text().startswith("small")).trigger()
+app.processEvents()
+check(next(l for l in w.lines if l.net == "/DDR3_DQ8").pt_vias() == ["", "small", ""], "menu: small again")
+k = v.index[key]
+
 # no layer change: no via drawn, the class kept; a change again: back with it
 w.change_paths([(l.a, l.b, [mid], ["F.Cu", "F.Cu"])]); app.processEvents()
 k = v.index[key]

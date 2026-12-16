@@ -128,7 +128,9 @@ Two parts, a splitter:
     renamed, edited, removed (their points: Default). A via that is none
     (hole >= diameter) is refused. Every point (the ends too) keeps a via
     class ("" = Default), set in the Selection tab ("Via"; "Via here" says
-    whether the point is a via now). It is kept whether or not the layers
+    whether the point is a via now) or by a right click on the point (a
+    shown handle, so a point of a picked net): the via classes, the
+    current one checked; on one of several picked points, all of them. It is kept whether or not the layers
     change there: a point with no change shows no via but remembers its
     class, and shows it once a change comes. It travels with its point
     (new points get Default; a removed point's class goes). A via point is
