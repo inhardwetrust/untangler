@@ -107,4 +107,28 @@ directly while the window runs.
     `undo`, `redo`.
 - After an edit: read the numbers back (`routes` / `net`), then a
   `screenshot` to look; tell the user what changed (they can Ctrl+Z it).
+- Several requests: a Python script is easier than many ui.py calls:
+  `sys.path.insert(0, "tools"); from ui import request`, then
+  `request("routes", {"key": key})["result"]` and so on (answers are
+  `{"ok": ..., "result" | "error": ...}`).
+- `set_route` traps:
+  - `points` are the points between the pads only; in `routes` point 0 is
+    pad a, so route point i is `points[i - 1]`;
+  - `layers` / `widths` / `tunes` (per segment) and `vias` (per point, pads
+    included): left out (or null), each is kept while the number of points
+    stays; given, it must be the whole list: a short list leaves the rest
+    empty, so other segments lose their meanders / widths. Build it from
+    `routes` and change only the entry meant;
+  - `edit x= y=` gives every picked point the same value: to move a
+    segment (both ends, a via with them) use `set_route`.
+- Recipes (one undo step each):
+  - move a segment by dx: `routes key=`, add dx to points i and i + 1 of
+    segment i (not a pad: ends 0 and last stay), `set_route` with the
+    new points (the rest left out: kept);
+  - change a meander: `edit objects=[["seg", key, i]] tune=[a, s, corner]`
+    (one segment), or the whole `tunes` list in `set_route` together with
+    a move;
+  - match a length: `net name=` for each net, then raise the meander's
+    amplitude (the added length grows with it, about steps x amplitude
+    when square) and read `net` again until it fits.
 
