@@ -142,6 +142,19 @@ w.clear_net_layers("/DDR3_DQ8"); app.processEvents()
 check(line().seg_tunes()[1] == (0.8, 0.5, 0.0), "Clear layers keeps the meander")
 w.clear_net("/DDR3_DQ8"); app.processEvents()
 check(not any(line().seg_tunes()), "Clear net drops it")
+
+# the Project tab scrolls in a short top panel; the wheel over an unfocused box scrolls, does not change it
+from PySide6.QtCore import QPoint                   # noqa: E402
+from PySide6.QtGui import QWheelEvent               # noqa: E402
+w.top_tabs.setCurrentWidget(w.prefs); w.prefs.resize(300, 120); app.processEvents()
+sb = w.prefs.scroll.verticalScrollBar()
+check(sb.maximum() > 0, f"Project tab: scrolls ({sb.maximum()} px)")
+box = w.prefs.tune["corner"]
+box.clearFocus(); sb.setValue(0); before = box.value()
+ev = QWheelEvent(QPointF(5, 5), QPointF(box.mapToGlobal(QPoint(5, 5))), QPoint(0, 0), QPoint(0, -120),
+                 Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+QApplication.sendEvent(box, ev); app.processEvents()
+check(box.value() == before and sb.value() > 0, f"wheel over an unfocused box: the tab scrolls ({sb.value()})")
 w.close()
 shutil.rmtree(tmp, ignore_errors=True)
 print("OK" if not fails else f"{len(fails)} FAILED")

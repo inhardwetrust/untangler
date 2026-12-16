@@ -13,12 +13,39 @@
 
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QDoubleValidator
-from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QLabel, QLineEdit, QScrollArea, QSizePolicy,
+from PySide6.QtWidgets import (QAbstractScrollArea, QApplication, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QLabel, QLineEdit, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
 
 MIXED = "<mixed>"
+
+
+class _WheelGuard(QObject):
+    """A spin box / combo box in a scrolling panel: the wheel changes it only once it has the focus
+    (click it first); otherwise the panel scrolls."""
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Wheel and not obj.hasFocus():
+            p = obj.parentWidget()
+            while p is not None and not isinstance(p, QAbstractScrollArea):
+                p = p.parentWidget()
+            if p is not None:                   # hand the wheel to the panel's scroll bar
+                QApplication.sendEvent(p.verticalScrollBar(), event)
+            return True
+        return False
+
+
+_guard = None
+
+
+def wheel_only_focused(w):
+    global _guard
+    if _guard is None:
+        _guard = _WheelGuard()
+    w.setFocusPolicy(Qt.StrongFocus)
+    w.installEventFilter(_guard)
+    return w
 
 
 @dataclass
@@ -95,6 +122,7 @@ class PropertiesPanel(QWidget):
             e.setSuffix(f.suffix)
             e.setKeyboardTracking(False)        # typing applies on Enter / leaving, the arrows at once
             e.setAccelerated(True)
+            wheel_only_focused(e)
             if cur == MIXED:
                 e.setRange(f.lo - f.step, f.hi)
                 e.setSpecialValueText(MIXED)    # shown at the minimum

@@ -1,7 +1,8 @@
 # project_prefs.py
 #
 # The "Project" tab of the top widget: the project's own preferences, kept in
-# its session.toml.
+# its session.toml. It scrolls (the top panel is short); the wheel over a
+# number box scrolls the tab until the box is clicked (focused).
 # - Default track width: the "Default" width class, the width (mm) a segment
 #   with a layer is drawn with unless its net or itself has another class.
 # - Default via (through): Diameter (copper), Hole, Clearance, mm (KiCad's
@@ -13,8 +14,11 @@
 # - New meander: the amplitude and spacing a segment's meander starts with
 #   (each meander then keeps its own, edited in the Selection tab).
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (QDoubleSpinBox, QFormLayout, QFrame, QGroupBox, QLabel, QScrollArea, QSizePolicy,
+                               QVBoxLayout, QWidget)
+
+from view.properties import wheel_only_focused
 
 from model.session import (DEFAULT_DP_TOLERANCE, DEFAULT_TRACK_WIDTH, DEFAULT_TUNE, DEFAULT_VIA, TRACK_WIDTH_MAX, TRACK_WIDTH_MIN,
                            VIA_PARAMS)
@@ -29,6 +33,7 @@ def _spin(value, tip, lo=TRACK_WIDTH_MIN):
     s.setKeyboardTracking(False)        # typing does not redraw at every key
     s.setValue(value)
     s.setToolTip(tip)
+    wheel_only_focused(s)               # the wheel scrolls the panel, not the value under the mouse
     return s
 
 
@@ -37,7 +42,18 @@ class ProjectPrefs(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        lay = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        # the top panel is short: everything scrolls (like Defines)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
+        outer.addWidget(self.scroll)
+        inner = QWidget()
+        self.scroll.setWidget(inner)
+        lay = QVBoxLayout(inner)
         lay.setContentsMargins(4, 4, 4, 4)
         form = QFormLayout()
         self.track_width = _spin(DEFAULT_TRACK_WIDTH,
