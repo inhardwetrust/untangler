@@ -71,6 +71,11 @@ class ProjectPrefs(QWidget):
             s.valueChanged.connect(lambda v, k=k: self.changed.emit(f"tune_{k}", round(v, 4)))
             tf.addRow(label, s)
             self.tune[k] = s
+        c = _spin(DEFAULT_TUNE[2], "the corners' radius, % of spacing / 2: 0 square, 100 round turns (KiCad's corner radius %)")
+        c.setRange(0.0, 100.0); c.setDecimals(0); c.setSingleStep(10); c.setSuffix(" %"); c.setValue(DEFAULT_TUNE[2])
+        c.valueChanged.connect(lambda v: self.changed.emit("tune_corner", round(v, 1)))
+        tf.addRow("Corner", c)
+        self.tune["corner"] = c
         lay.addWidget(tb)
         note = QLabel("Kept in the project's untangler/session.toml.")
         note.setStyleSheet("color: #777;")
@@ -81,7 +86,7 @@ class ProjectPrefs(QWidget):
     def set_values(self, session):
         """Show the session's values (no `changed` emitted)."""
         boxes = [(self.track_width, session.track_width), (self.dp_tolerance, session.dp_tolerance),
-                 (self.tune["amplitude"], session.tune_default[0]), (self.tune["spacing"], session.tune_default[1])] + \
+                 (self.tune["amplitude"], session.tune_default[0]), (self.tune["spacing"], session.tune_default[1]), (self.tune["corner"], session.tune_default[2])] + \
                 [(self.via[k], session.via_default[i]) for i, k in enumerate(VIA_PARAMS)]
         for box, val in boxes:
             box.blockSignals(True)

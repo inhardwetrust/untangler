@@ -9,6 +9,10 @@
 # the segment: lead -> up A/2 -> step -> down A -> step -> up A ... -> back to
 # the axis -> lead. Its length is L + n * A (the legs; the steps run along).
 # A segment too short for one step (n < 1) gets no meander (added 0).
+#   corner:    the corners' radius, % of spacing / 2 (KiCad's "corner radius
+#              %"): 0 square, 100 round U-turns; each corner an arc tangent
+#              to both pieces (never more than half of either). Rounded, the
+#              added length is measured on the polyline.
 
 import math
 
@@ -19,8 +23,44 @@ def meander_steps(length, spacing):
     return max(0, int(math.floor((length - 2 * spacing) / spacing + 1e-9)))
 
 
-def meander_points(x0, y0, x1, y1, amplitude, spacing):
-    """The meander's polyline from (x0, y0) to (x1, y1) (the straight segment when it does not fit)."""
+def _fillet(pts, r, per_quarter=8):
+    """The polyline with every corner rounded: an arc of radius r (at most half of either neighbouring
+    piece) tangent to both pieces, as `per_quarter` points a quarter turn."""
+    if r <= 0 or len(pts) < 3:
+        return list(pts)
+    out = [pts[0]]
+    for k in range(1, len(pts) - 1):
+        (ax, ay), (px, py), (bx, by) = pts[k - 1], pts[k], pts[k + 1]
+        la, lb = math.hypot(ax - px, ay - py), math.hypot(bx - px, by - py)
+        if la < 1e-12 or lb < 1e-12:
+            continue
+        d1 = ((ax - px) / la, (ay - py) / la)
+        d2 = ((bx - px) / lb, (by - py) / lb)
+        cosang = d1[0] * d2[0] + d1[1] * d2[1]
+        if cosang < -0.999:                     # straight on: no corner
+            out.append((px, py))
+            continue
+        half = math.acos(max(-1.0, min(1.0, cosang))) / 2       # half the angle between the pieces
+        rr = min(r, la / 2 * math.tan(half), lb / 2 * math.tan(half))
+        t = rr / math.tan(half)                 # from the corner to the tangent points
+        t1 = (px + d1[0] * t, py + d1[1] * t)
+        t2 = (px + d2[0] * t, py + d2[1] * t)
+        bis = (d1[0] + d2[0], d1[1] + d2[1])
+        bl = math.hypot(*bis)
+        c = (px + bis[0] / bl * rr / math.sin(half), py + bis[1] / bl * rr / math.sin(half))
+        a1 = math.atan2(t1[1] - c[1], t1[0] - c[0])
+        a2 = math.atan2(t2[1] - c[1], t2[0] - c[0])
+        da = (a2 - a1 + math.pi) % (2 * math.pi) - math.pi
+        steps = max(2, int(math.ceil(abs(da) / (math.pi / 2) * per_quarter)))
+        out += [(c[0] + rr * math.cos(a1 + da * j / steps), c[1] + rr * math.sin(a1 + da * j / steps))
+                for j in range(steps + 1)]
+    out.append(pts[-1])
+    return out
+
+
+def meander_points(x0, y0, x1, y1, amplitude, spacing, corner=0.0):
+    """The meander's polyline from (x0, y0) to (x1, y1) (the straight segment when it does not fit).
+    corner: the corners' radius, % of spacing / 2 (0: square, 100: round turns)."""
     L = math.hypot(x1 - x0, y1 - y0)
     n = meander_steps(L, spacing)
     if n < 1 or amplitude <= 0:
@@ -42,12 +82,16 @@ def meander_points(x0, y0, x1, y1, amplitude, spacing):
                 pts.append(at(u, h * side))
     pts.append(at(spacing * (n + 1), 0))
     pts.append(at(L, 0))
-    return pts
+    return _fillet(pts, max(0.0, min(100.0, corner)) / 100 * spacing / 2)
 
 
-def meander_added(length, amplitude, spacing):
-    """mm the meander adds to a segment of `length`."""
-    return meander_steps(length, spacing) * amplitude if amplitude > 0 else 0.0
+def meander_added(length, amplitude, spacing, corner=0.0):
+    """mm the meander adds to a segment of `length` (square: exactly n x amplitude)."""
+    if amplitude <= 0 or meander_steps(length, spacing) < 1:
+        return 0.0
+    if corner <= 0:
+        return meander_steps(length, spacing) * amplitude
+    return polyline_length(meander_points(0.0, 0.0, length, 0.0, amplitude, spacing, corner)) - length
 
 
 def polyline_length(pts):

@@ -33,7 +33,7 @@ from kicad.schematic import Schematic, SchematicError
 from kicad.pcbfile import load_pcb
 from model.connections import connection_lines, crossing_pairs, crossing_table
 from model.meander import meander_added
-from model.session import DEFAULT_CLASS, VIA_PARAMS, SandboxItem, Session, tune_error
+from model.session import DEFAULT_CLASS, VIA_PARAMS, SandboxItem, Session, tune_error, tune_norm
 from model.swaps import apply_swaps, final_nets, rekey_paths
 from view.sandbox_view import LINE_DEFAULT, SandboxView
 from model.board import natural_key
@@ -660,14 +660,15 @@ class MainWindow(QMainWindow):
                      [("", "(none)"), ("on", "meander")])]
         if tunes and all(tunes):
             out += [Field("tune_amp", "Amplitude, mm", "float", [t[0] for t in tunes]),
-                    Field("tune_spacing", "Spacing, mm", "float", [t[1] for t in tunes])]
+                    Field("tune_spacing", "Spacing, mm", "float", [t[1] for t in tunes]),
+                    Field("tune_corner", "Corner, %", "float", [tune_norm(t)[2] for t in tunes])]
         return out
 
     def _tune_menu(self, menu, tunes):
         """Meander actions for the picked segments (right click)."""
-        a, sp = self.session.tune_default
+        a, sp, cr = self.session.tune_default
         menu.addSection("Length tuning")
-        add = menu.addAction(f"Add meander  (amplitude {a:.2f}, spacing {sp:.2f} mm)",
+        add = menu.addAction(f"Add meander  (amplitude {a:.2f}, spacing {sp:.2f} mm, corner {cr:.0f} %)",
                              lambda: self.edit_property("tune", "on"))
         add.setEnabled(not all(tunes))
         rm = menu.addAction("Remove meander", lambda: self.edit_property("tune", ""))
@@ -887,9 +888,9 @@ class MainWindow(QMainWindow):
             w = work.setdefault(l.key, [l, list(l.mid), l.seg_layers(), l.seg_widths(), l.pt_vias(), l.seg_tunes()])
             if kind == "seg" and name == "tune":
                 w[5][i] = (w[5][i] or self.session.tune_default) if value else None
-            elif kind == "seg" and name in ("tune_amp", "tune_spacing") and w[5][i]:
-                t = list(w[5][i])
-                t[0 if name == "tune_amp" else 1] = float(value)
+            elif kind == "seg" and name in ("tune_amp", "tune_spacing", "tune_corner") and w[5][i]:
+                t = list(tune_norm(w[5][i]))
+                t[("tune_amp", "tune_spacing", "tune_corner").index(name)] = float(value)
                 if not tune_error(t):
                     w[5][i] = tuple(t)
             if kind == "pt" and name == "via":
@@ -1263,9 +1264,9 @@ class MainWindow(QMainWindow):
             self.view.track_width = float(value)
         elif name.startswith("via_"):
             return self.set_via_param(DEFAULT_CLASS, VIA_PARAMS.index(name[4:]), value)
-        elif name in ("tune_amplitude", "tune_spacing"):
+        elif name in ("tune_amplitude", "tune_spacing", "tune_corner"):
             t = list(self.session.tune_default)
-            t[0 if name == "tune_amplitude" else 1] = float(value)
+            t[("tune_amplitude", "tune_spacing", "tune_corner").index(name)] = float(value)
             if not tune_error(t):
                 self.session.tune_default = tuple(t)
             err = self.session.save()

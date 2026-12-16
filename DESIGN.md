@@ -127,9 +127,13 @@ Two parts, a splitter:
     square wave centered on the segment, Amplitude (full height across, so
     +-A/2) and Spacing (leg to leg); a straight lead of one spacing at each
     end; n = floor((L - 2 x spacing) / spacing) steps add exactly n x A. Too
-    short (n < 1): drawn straight, adds 0. Set in the Selection tab
+    short (n < 1): drawn straight, adds 0. Corner, % (KiCad's corner
+    radius %): the corners' radius as % of spacing / 2, 0 square, 100 round
+    U-turns (each corner an arc tangent to both pieces); rounded, the added
+    length is measured on the polyline (less than n x A). A new meander
+    takes 100 %; an old [amplitude, spacing] one reads as 0 %. Set in the Selection tab
     ("Meander" (none) / meander; with all picked segments tuned: Amplitude,
-    Spacing editable) or the segment menu (Add meander / Remove meander);
+    Spacing, Corner editable) or the segment menu (Add meander / Remove meander);
     a new one takes the Project tab's "New meander" values. "Length, mm"
     shows the tuned length and the delta ("21.216  (+13.600 mm)"; several
     segments: "Length (sum)", their sum and what their meanders add);
@@ -140,7 +144,7 @@ Two parts, a splitter:
     the moved segment (the new short pieces at pads get none); undoable;
     Clear layers keeps it, Clear net drops it. Not yet: diff pairs, two
     meanders meeting, crossings and couplings still see the straight
-    segment. Kept in session.toml: `tune_amplitude`, `tune_spacing`, and
+    segment. Kept in session.toml: `tune_amplitude`, `tune_spacing`, `tune_corner`, and
     `tunes` per segment in `[[paths]]`.
   - **Diff pairs** (tab "Diff pairs"): a table Name / Net 1 / Net 2 / Gap.
     Gap is KiCad's diff pair gap: the space between the tracks' edges (so

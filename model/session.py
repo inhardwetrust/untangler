@@ -44,6 +44,7 @@
 #
 #   tune_amplitude = 1.0               # (top level) Project: a new meander's amplitude and spacing (mm)
 #   tune_spacing = 0.4
+#   tune_corner = 100.0                # % of spacing / 2: 0 square, 100 round
 #   dp_tolerance = 0.05                # (top level) Project: how much farther than its gap a pair still couples
 #   [[diff_pairs]]                     # the Diff pairs tab, in order
 #   name = "DQS0"
@@ -72,7 +73,8 @@
 #   widths = ["", "fine", ""]          # per segment from a: a width class ("" = the net's); absent: all ""
 #   vias = ["", "small", "", ""]       # per point from a (the ends too): a via class ("" = Default);
 #                                      # kept even where the point is no via now; absent: all ""
-#   tunes = [[], [1.0, 0.4], []]       # per segment from a: [] or [amplitude, spacing] mm, a meander
+#   tunes = [[], [1.0, 0.4, 100.0], []]  # per segment from a: [] or [amplitude, spacing mm, corner %] (a
+#                                        # meander; corner: radius, % of spacing / 2; [a, s] = corner 0)
 #
 # A missing or damaged file gives an empty session (the error is kept to be
 # shown); the program must start anyway.
@@ -137,18 +139,26 @@ DEFAULT_TRACK_WIDTH = 0.1          # mm: the draft width (the final widths come 
 TRACK_WIDTH_MIN, TRACK_WIDTH_MAX = 0.01, 5.0
 DEFAULT_VIA = (0.4, 0.25, 0.1)     # mm: diameter (copper), drill (hole), clearance; KiCad's netclass defaults
 VIA_PARAMS = ("diameter", "drill", "clearance")
-DEFAULT_TUNE = (1.0, 0.4)          # mm: a new meander's amplitude (full height), spacing (leg to leg)
+DEFAULT_TUNE = (1.0, 0.4, 100.0)   # a new meander: amplitude (full height), spacing (leg to leg) mm, corner %
 DEFAULT_DP_GAP = 0.1               # mm, edge to edge
 DEFAULT_DP_TOLERANCE = 0.05        # mm
 DEFAULT_CLASS = "Default"          # the width class every net has unless given another; its width: track_width
 
 
 def tune_error(t):
-    """Why (amplitude, spacing) is no meander, or ""."""
+    """Why (amplitude, spacing[, corner %]) is no meander, or ""."""
     a, sp = float(t[0]), float(t[1])
     if not (TRACK_WIDTH_MIN <= a <= 50 and TRACK_WIDTH_MIN <= sp <= 50):
         return f"amplitude and spacing {TRACK_WIDTH_MIN}..50 mm"
+    if len(t) > 2 and not 0 <= float(t[2]) <= 100:
+        return "corner 0..100 %"
     return ""
+
+
+def tune_norm(t):
+    """(amplitude, spacing, corner %): an old two-value meander gets square corners."""
+    t = tuple(round(float(c), 4) for c in t)
+    return t if len(t) > 2 else t + (0.0,)
 
 
 def via_error(p):
@@ -541,7 +551,7 @@ class Session:
         wid += [""] * (n - len(wid))
         vs = [str(x or "") if str(x or "") in self.via_classes else "" for x in (vias or [])][:n + 1]
         vs += [""] * (n + 1 - len(vs))
-        tn = [(round(float(t[0]), 4), round(float(t[1]), 4)) if t and not tune_error(t) else None
+        tn = [tune_norm(t) if t and not tune_error(t) else None
               for t in (tunes or [])][:n]
         tn += [None] * (n - len(tn))
         if points or any(lay) or any(wid) or any(vs) or any(tn):
@@ -618,7 +628,8 @@ class Session:
                 vp = tuple(float(it[k]) for k in VIA_PARAMS)
                 if name and name != DEFAULT_CLASS and not via_error(vp):
                     s.via_classes[name] = vp
-            td = (float(d.get("tune_amplitude", DEFAULT_TUNE[0])), float(d.get("tune_spacing", DEFAULT_TUNE[1])))
+            td = (float(d.get("tune_amplitude", DEFAULT_TUNE[0])), float(d.get("tune_spacing", DEFAULT_TUNE[1])),
+                  float(d.get("tune_corner", DEFAULT_TUNE[2])))
             s.tune_default = td if not tune_error(td) else DEFAULT_TUNE
             tol = float(d.get("dp_tolerance", DEFAULT_DP_TOLERANCE))
             s.dp_tolerance = tol if 0 <= tol <= TRACK_WIDTH_MAX else DEFAULT_DP_TOLERANCE
@@ -636,7 +647,7 @@ class Session:
                 s.set_path(str(it["a"]), str(it["b"]), [(float(x), float(y)) for x, y in it.get("points", [])],
                            [str(x) for x in it.get("layers", [])], [str(x) for x in it.get("widths", [])],
                            [str(x) for x in it.get("vias", [])],
-                           [tuple(float(v) for v in x) if isinstance(x, list) and len(x) == 2 else None
+                           [tuple(float(v) for v in x) if isinstance(x, list) and len(x) in (2, 3) else None
                             for x in it.get("tunes", [])])
         except (OSError, ValueError, KeyError, TypeError) as error:     # TOMLDecodeError is a ValueError
             return cls(path=path, error=f"{path}: {error}")
@@ -649,7 +660,7 @@ class Session:
                "hidden_classes = [" + ", ".join(q(c) for c in self.hidden_classes) + "]"] + \
               [f"via_{k} = {self.via_default[i]!r}" for i, k in enumerate(VIA_PARAMS)] + \
               [f"dp_tolerance = {self.dp_tolerance!r}", f"tune_amplitude = {self.tune_default[0]!r}",
-               f"tune_spacing = {self.tune_default[1]!r}"] + \
+               f"tune_spacing = {self.tune_default[1]!r}", f"tune_corner = {self.tune_default[2]!r}"] + \
               (["layers_set = true"] if self.layers_set else []) + [""]
         for it in self.sandbox:
             out += ["[[sandbox]]", f"ref = {q(it.ref)}", f"visible = {b(it.visible)}", ""]
@@ -682,7 +693,7 @@ class Session:
                    (["layers = [" + ", ".join(q(x) for x in lay) + "]"] if any(lay) else []) + \
                    (["widths = [" + ", ".join(q(x) for x in wid) + "]"] if any(wid) else []) + \
                    (["vias = [" + ", ".join(q(x) for x in vs) + "]"] if any(vs) else []) + \
-                   (["tunes = [" + ", ".join(f"[{t[0]!r}, {t[1]!r}]" if t else "[]" for t in tn) + "]"]
+                   (["tunes = [" + ", ".join("[" + ", ".join(repr(c) for c in t) + "]" if t else "[]" for t in tn) + "]"]
                     if any(tn) else []) + [""]
         return "\n".join(out)
 
