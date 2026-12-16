@@ -86,7 +86,6 @@ class MainWindow(QMainWindow):
         self.kicad_board = None                 # KiCad's board as read
         self.session = Session()
         self.lines, self.pairs, self.table = [], [], {"total": 0, "by_class": {}}
-        self.locked = False                     # control channel: v0 never locks
         self.error = ""
 
         self.scope = FolderPicker("Import scope", "filter: ref or value")
@@ -210,6 +209,11 @@ class MainWindow(QMainWindow):
         self.act_discard = tb.addAction("Discard swaps", self.discard_swaps)
         self.act_discard.setToolTip("back to KiCad's nets: every local swap undone (Ctrl+Z brings them back)")
         self.act_discard.setEnabled(False)
+        tb.addSeparator()
+        self.act_claude = QAction("Claude edits", self, checkable=True, checked=False)
+        self.act_claude.setToolTip("let Claude change the routes through the control channel (each change one undo "
+                                   "step); off: Claude only looks")
+        tb.addAction(self.act_claude)
         tb.addSeparator(); tb.addWidget(self.source_label)
 
         self.settings = app_settings.load()
@@ -931,6 +935,9 @@ class MainWindow(QMainWindow):
         else:
             self._paths_changed()
 
+    def claude_edits(self):
+        return self.act_claude.isChecked()
+
     def undo(self):
         if self.undo_stack:
             self.redo_stack.append(self._snap())
@@ -1558,6 +1565,7 @@ class MainWindow(QMainWindow):
                            "layers": self.layerpick.folded()},
                 "layers_panel_open": self.layers.is_open,
                 "top_tab": self.top_tabs.currentIndex(),
+                "claude_edits": self.act_claude.isChecked(),
                 "filters": {"scope": self.scope.filter.text(), "nets": self.netpick.filter.text()},
                 "copper": self.act_copper.isChecked(), "lines": self.act_lines.isChecked(),
                 "pad_text": self.act_pad_text.isChecked(),
@@ -1590,6 +1598,7 @@ class MainWindow(QMainWindow):
                     self.setWindowState(self.windowState() | Qt.WindowMaximized)
             except (KeyError, TypeError, ValueError):
                 pass
+        self.act_claude.setChecked(d.get("claude_edits") is True)
         if isinstance(d.get("top_tab"), int) and 0 <= d["top_tab"] < self.top_tabs.count():
             self.top_tabs.setCurrentIndex(d["top_tab"])
         secs = d.get("sections") if isinstance(d.get("sections"), dict) else {}

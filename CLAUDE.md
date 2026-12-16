@@ -53,19 +53,58 @@ draft lines, dumb swaps, and pushing the result back to KiCad.
   `checks/check_widths.py` (width classes: Defines tab, net classes, track widths),
   `checks/check_via_classes.py` (via classes: Default in Project, Defines, a point's via, real size),
   `checks/check_pairs.py` (diff pairs: tab, coupling zigzags, partner highlight),
-  `checks/check_tunes.py` (length tuning: meander model, a segment's meander, length delta)
+  `checks/check_tunes.py` (length tuning: meander model, a segment's meander, length delta),
+  `checks/check_control.py` (the control channel: reads in numbers, edits, undo, busy)
   (offscreen; with --keep it saves two screenshots).
 - `model/` plain data, no Qt, no kipy: `board.py`, `connections.py`
   (MST lines, crossings), `session.py`.
 - `kicad/` sources: `live.py`, `pcbfile.py`.
 - `view/` `main_window.py`, `scope_tree.py` (Import scope + Sandbox folder),
   `sandbox_view.py` (QGraphicsView), `control.py` (control channel).
-- Driving the open window: `tools/ui.py COMMAND name=value ...`
-  (`status`, `screenshot path=...`, `pull`, `fit`, `zoom x0= y0= x1= y1=`,
-  `lines [net=|netclass=]`, `crossings [net=]`, `describe`).
+- Driving the open window: `tools/ui.py COMMAND name=value ...`, see
+  "Working together in the live window" below.
 
 ## Checks need a board
 
 The checks run on copies of a real KiCad board: set `UNTANGLER_TEST_BOARD`
 to a `.kicad_pcb` or write its path into `checks/test_board.txt` (this
 machine's, not in git). Its `.kicad_pro` must lie beside it.
+
+## Working together in the live window
+
+The user works in their window; Claude works in the same window through
+the control channel (`view/control.py`, client `tools/ui.py`). There is no
+second copy of the data: the window owns session.toml, Claude's edits go
+through it (one undo step each, saved like the user's own, shown in the
+status bar as "Claude: ..."). Never write the project's session.toml
+directly while the window runs.
+
+- `ui.py COMMAND name=value ...`; values are JSON when they parse
+  (`objects='[["seg","U1.E2|U6.D7",1]]'`). Set `MSYS_NO_PATHCONV=1` for
+  net names starting with `/`. `ui.py describe` lists every command with
+  its help line. No control.json: the window is not running (ask the user).
+- "Here" / "this" = the user's selection: start with `selection`.
+- Read (always allowed), all in mm, board coordinates, y down:
+  - `state`: track width, via / tune defaults, width and via classes
+    (Default included), nets' width classes, diff pairs, copper layers;
+  - `routes [net=|netclass=|key=]`: every line in full: points (0 = pad a,
+    last = pad b; kind, via class and size) and segments (layer, width
+    class and mm, length, straight length, meander and what it adds);
+  - `selection`, `net name=` (length with meanders, by layer, vias, width
+    class, pair), `pads [ref=|net=|box]`, `copper x0= y0= x1= y1=` (KiCad's
+    tracks and vias there), `crossings [net=]`, `status`;
+  - `screenshot path=` (the user's window as it is), `zoom`, `fit`,
+    `note text=` (a status bar line for the user).
+- Edit (only while the toolbar's "Claude edits" is on; the user decides;
+  refused while the user drags: wait, retry):
+  - `select nets= objects=` (show the user what is meant),
+  - `set_route a= b= points= [layers= widths= vias= tunes=]` (a line's
+    whole route from pad a),
+  - `edit objects= [layer= width= via= tune= x= y=]` (several properties,
+    one undo step; tune: `[amplitude, spacing, corner %]`, true = the
+    Project's default, null = none),
+  - `net_width_class nets= name=`, `add_nets names=`, `pref name= value=`,
+    `undo`, `redo`.
+- After an edit: read the numbers back (`routes` / `net`), then a
+  `screenshot` to look; tell the user what changed (they can Ctrl+Z it).
+

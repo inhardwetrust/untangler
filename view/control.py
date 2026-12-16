@@ -10,8 +10,15 @@
 # 127.0.0.1 only; a wrong token is refused. The last window opened owns the
 # file; closing removes it only if it is still its own.
 #
-# v0: read-only commands (no lock needed). `pull`, `fit` and `zoom` change
-# only what the window shows, not the session or the board.
+# Reading needs nothing: status, state (settings, classes, pairs), routes
+# (every line point by point, segment by segment, in numbers), selection
+# (what the user picked: "here"), net, pads, copper (KiCad's in a box),
+# crossings, screenshot. `pull`, `fit`, `zoom` and `note` change only what
+# the window shows.
+# Edits (select, set_route, edit, net_width_class, add_nets, pref, undo,
+# redo) only while the toolbar's "Claude edits" is on; each is one undo step
+# (Ctrl+Z takes it back), saved to session.toml like the user's own, shown
+# in the status bar; refused while the user drags.
 
 import hmac
 import json
@@ -22,6 +29,8 @@ from PySide6.QtCore import QObject
 from PySide6.QtNetwork import QHostAddress, QTcpServer
 
 from app_settings import settings_path
+from model.meander import meander_added
+from model.session import VIA_PARAMS, tune_error, tune_norm
 
 MAX_LINE = 1 << 20
 APP = "untangler"
@@ -100,14 +109,22 @@ class ControlServer(QObject):
         if handler is None:
             return {"ok": False, "error": f"unknown command {command!r}; known: {', '.join(COMMANDS)}"}
         function, changes = handler
-        if changes and not self.window.locked:
-            return {"ok": False, "error": "not in control: the window is not locked"}
+        if changes and not self.window.claude_edits():
+            return {"ok": False, "error": "edits are off: the user turns on \"Claude edits\" in the toolbar"}
         try:
-            return {"ok": True, "result": function(self.window, **args)}
+            result = function(self.window, **args)
+            if changes:                     # the user sees what was done
+                self.window.statusBar().showMessage(f"Claude: {command} " + _brief(args), 15000)
+            return {"ok": True, "result": result}
         except CommandError as error:
             return {"ok": False, "error": str(error)}
         except TypeError as error:
             return {"ok": False, "error": f"{command}: {error}"}
+
+
+def _brief(args):
+    t = ", ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in args.items())
+    return t if len(t) <= 120 else t[:117] + "..."
 
 
 # ---- commands: function(window, **args) -> JSON-able ----
@@ -135,7 +152,7 @@ def status(window):
         "hidden_classes": s.hidden_classes, "margin": s.margin,
         "copper_shown": window.view.show_copper, "lines_shown": window.view.show_lines,
         "view_box": window.view.visible_box(), "lines": len(window.lines),
-        "crossings": _table(window), "locked": window.locked, "busy": {},
+        "crossings": _table(window), "edits_allowed": window.claude_edits(),
         "message": window.statusBar().currentMessage(),
     }
 
@@ -198,6 +215,275 @@ def crossings(window, net=None):
     return {"net": net, "total": sum(count.values()), "with": dict(sorted(count.items(), key=lambda kv: -kv[1]))}
 
 
+# ---- v1: the whole state, in numbers ----
+
+def _r(v):
+    return round(float(v), 4)
+
+
+def _line_info(window, l):
+    """A line in full: its points (kind, via class and size) and segments (layer, width, meander, length)."""
+    v, pts, kinds = window.view, l.points(), l.point_kinds()
+    layers, widths, tunes, vias = l.seg_layers(), l.seg_widths(), l.seg_tunes(), l.pt_vias()
+    segs, total, straight = [], 0.0, 0.0
+    for s, (x0, y0, x1, y1) in enumerate(l.segments()):
+        L = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
+        t = tunes[s]
+        add = meander_added(L, *t) if t else 0.0
+        total, straight = total + L + add, straight + L
+        segs.append({"index": s, "layer": layers[s], "width_class": widths[s],
+                     "width_mm": _r(v.seg_width(l.net, widths[s])), "length": _r(L + add), "straight": _r(L),
+                     "tune": None if not t else {"amplitude": t[0], "spacing": t[1],
+                                                 "corner": tune_norm(t)[2], "added": _r(add)}})
+    points = []
+    for i, ((x, y), kind) in enumerate(zip(pts, kinds)):
+        p = {"index": i, "xy": [_r(x), _r(y)], "kind": kind, "via_class": vias[i] if i < len(vias) else ""}
+        if kind.endswith("via"):
+            d, h, cl = v.via_params(p["via_class"]) if v.via_params else (0, 0, 0)
+            p["via"] = {"diameter": d, "drill": h, "clearance": cl}
+        points.append(p)
+    return {"key": l.key, "net": l.net, "class": l.netclass, "a": l.a, "b": l.b,
+            "a_layers": list(l.a_layers), "b_layers": list(l.b_layers),
+            "length": _r(total), "straight": _r(straight), "points": points, "segments": segs}
+
+
+def routes(window, net=None, netclass=None, key=None):
+    """The lines in full (optionally one net / netclass / line key): points (0 = pad a, last = pad b; kind,
+    via class and size) and segments (layer, width class and mm, length, meander and what it adds)."""
+    return [_line_info(window, l) for l in window.lines
+            if not (net and l.net != net) and not (netclass and l.netclass != netclass) and not (key and l.key != key)]
+
+
+def selection(window):
+    """What the user has picked: nets, segments / points (with their line's numbers), a picked pad."""
+    v = window.view
+    objs = []
+    for kind, l, i in window._selected_objects():
+        info = _line_info(window, l)
+        o = {"kind": kind, "key": l.key, "index": i, "net": l.net}
+        o.update(info["segments"][i] if kind == "seg" else info["points"][i])
+        o["index"] = i
+        objs.append(o)
+    pad = v.picked_pad
+    return {"nets": sorted(v.selected), "objects": objs,
+            "pad": None if not pad else {"ref": pad.ref, "number": pad.number, "net": pad.net,
+                                         "xy": [_r(pad.x), _r(pad.y)]}}
+
+
+def state(window):
+    """The project's settings: defaults, width / via classes, nets' width classes, diff pairs, layers."""
+    s, b = window.session, window.board
+    return {"track_width": s.track_width,
+            "via_default": dict(zip(VIA_PARAMS, s.via_default)),
+            "tune_default": dict(zip(("amplitude", "spacing", "corner"), s.tune_default)),
+            "dp_tolerance": s.dp_tolerance,
+            "width_classes": {"Default": s.track_width, **s.width_classes},     # Default: the Project's
+            "via_classes": {"Default": dict(zip(VIA_PARAMS, s.via_default)),
+                            **{n: dict(zip(VIA_PARAMS, p)) for n, p in s.via_classes.items()}},
+            "net_width_class": dict(s.net_width),
+            "diff_pairs": [{"name": d[0], "p": d[1], "n": d[2], "gap": d[3]} for d in s.diff_pairs],
+            "copper_layers": list(dict.fromkeys([L.name for L in (b.layers if b else []) if L.name.endswith(".Cu")]
+                                                + [l.ref for l in s.layers if l.virtual])),   # + the virtual ones
+            "sandbox_nets": [i.ref for i in s.nets]}
+
+
+def net(window, name):
+    """One net: length (meanders included), by layer, vias, width class, diff pair, its lines' keys."""
+    total, by, vias = window.net_stats(name)
+    return {"net": name, "length": _r(total), "by_layer": {k: _r(x) for k, x in by.items()}, "vias": vias,
+            "width_class": window.session.width_class_of(name), "diff_pair": window.session.pair_of(name),
+            "lines": [l.key for l in window.lines if l.net == name]}
+
+
+def _in(x, y, box):
+    return box is None or (box[0] <= x <= box[2] and box[1] <= y <= box[3])
+
+
+def _box(x0, y0, x1, y1):
+    if None in (x0, y0, x1, y1):
+        return None
+    return (min(float(x0), float(x1)), min(float(y0), float(y1)), max(float(x0), float(x1)), max(float(y0), float(y1)))
+
+
+def pads(window, ref=None, net=None, x0=None, y0=None, x1=None, y1=None):
+    """Pads (of a footprint / a net / in a box, mm): ref, number, net, xy, size, angle, layers, pin name."""
+    b, box = window.board, _box(x0, y0, x1, y1)
+    if b is None:
+        raise CommandError("no board")
+    out = []
+    for fp in b.footprints.values():
+        if ref and fp.ref != ref:
+            continue
+        for p in fp.pads:
+            if (net and p.net != net) or not _in(p.x, p.y, box):
+                continue
+            out.append({"ref": p.ref, "number": p.number, "net": p.net, "xy": [_r(p.x), _r(p.y)],
+                        "size": [_r(p.sx), _r(p.sy)], "angle": p.angle, "shape": p.shape,
+                        "layers": list(p.layers), "function": p.function})
+    return out
+
+
+def copper(window, x0, y0, x1, y1, net=None, layer=None):
+    """KiCad's tracks and vias touching the box (mm): what is already on the board there."""
+    b, box = window.board, _box(x0, y0, x1, y1)
+    if b is None:
+        raise CommandError("no board")
+    tracks = [{"xy": [_r(t.x0), _r(t.y0), _r(t.x1), _r(t.y1)], "width": t.width, "layer": t.layer, "net": t.net}
+              for t in b.tracks if not (net and t.net != net) and not (layer and t.layer != layer)
+              and max(t.x0, t.x1) >= box[0] and min(t.x0, t.x1) <= box[2]
+              and max(t.y0, t.y1) >= box[1] and min(t.y0, t.y1) <= box[3]]
+    vias = [{"xy": [_r(x.x), _r(x.y)], "d": x.d, "net": x.net} for x in b.vias
+            if not (net and x.net != net) and _in(x.x, x.y, box)]
+    return {"tracks": tracks, "vias": vias}
+
+
+# ---- v1: edits (the toolbar's "Claude edits" on; each one undo step, saved like the user's own) ----
+
+def _busy(window):
+    v = window.view
+    if v._drag is not None or v._seg is not None:
+        raise CommandError("busy: the user is dragging; try again in a moment")
+
+
+def _line(window, key):
+    k = window.view.index.get(key)
+    if k is None:
+        raise CommandError(f"no line {key!r} (see routes)")
+    return window.view.lines[k]
+
+
+def _objs(window, objects):
+    out = []
+    for o in objects or []:
+        kind, key, i = (o["kind"], o["key"], o["index"]) if isinstance(o, dict) else (o[0], o[1], o[2])
+        i = int(i)
+        out.append((kind, key, i))
+    return out
+
+
+def select(window, nets=None, objects=None):
+    """Pick nets and objects ([kind, key, index], kind seg | pt) as a click would; the answer is selection."""
+    objs = []
+    for kind, key, i in _objs(window, objects):
+        l = _line(window, key)
+        n = len(l.mid) + (1 if kind == "seg" else 2)
+        if kind not in ("seg", "pt") or not 0 <= i < n:
+            raise CommandError(f"no {kind} {i} on {key}")
+        objs.append((kind, key, i))
+    nets = list(nets or []) + [_line(window, k).net for _, k, _ in objs]
+    window.view.set_selection(list(dict.fromkeys(nets)), objs)
+    window.update_props()
+    return selection(window)
+
+
+def set_route(window, a, b, points, layers=None, widths=None, vias=None, tunes=None):
+    """A line's whole route, listed from pad a: points [[x, y], ...] between the pads; per segment
+    (len(points) + 1) layers, width classes ("" = the net's), tunes (null or [amplitude, spacing, corner]);
+    per point incl. the pads (len(points) + 2) via classes. Left out: kept while the count fits."""
+    _busy(window)
+    key = "|".join(sorted((a, b)))
+    _line(window, key)
+    pts = [(float(x), float(y)) for x, y in points]
+    n = len(pts) + 1
+    if layers is None:
+        old = window.session.paths.get(key)
+        layers = (old[2] if old and old[0] == a else list(reversed(old[2])) if old else [])
+        layers = layers if len(layers) == n else []
+    known = set(state(window)["copper_layers"]) | {""}
+    bad = [x for x in layers if x not in known]
+    if bad:
+        raise CommandError(f"unknown layers {bad}")
+    window.change_paths([(a, b, pts, list(layers), widths, vias,
+                          None if tunes is None else [tuple(t) if t else None for t in tunes])])
+    return _line_info(window, _line(window, key))
+
+
+def edit(window, objects, layer=None, width=None, via=None, tune=None, x=None, y=None):
+    """Set properties of objects ([kind, key, index]) in one undo step. Segments: layer ("" none), width
+    (a width class, "" = the net's), tune (null / false: none, true: the Project's default, or
+    [amplitude, spacing, corner %]). Points: via (a via class, "" Default), x / y (not the pads)."""
+    _busy(window)
+    s = window.session
+    if width is not None and width not in s.width_class_names() and width != "":
+        raise CommandError(f"no width class {width!r}: {s.width_class_names()}")
+    if via is not None and via != "" and via not in s.via_class_names():
+        raise CommandError(f"no via class {via!r}: {s.via_class_names()}")
+    if layer is not None and layer not in set(state(window)["copper_layers"]) | {""}:
+        raise CommandError(f"unknown layer {layer!r}")
+    if isinstance(tune, list):
+        t = tuple(float(c) for c in tune)
+        if tune_error(t):
+            raise CommandError(tune_error(t))
+        tune = tune_norm(t)
+    work = {}
+    for kind, key, i in _objs(window, objects):
+        l = _line(window, key)
+        w = work.setdefault(key, [l, list(l.mid), l.seg_layers(), l.seg_widths(), l.pt_vias(), l.seg_tunes()])
+        if kind == "seg" and 0 <= i <= len(l.mid):
+            if layer is not None:
+                w[2][i] = layer
+            if width is not None:
+                w[3][i] = width
+            if tune is not None:
+                w[5][i] = (s.tune_default if tune is True else tune) if tune else None
+        elif kind == "pt" and 0 <= i <= len(l.mid) + 1:
+            if via is not None:
+                w[4][i] = via
+            if (x is not None or y is not None) and 1 <= i <= len(l.mid):
+                px, py = w[1][i - 1]
+                w[1][i - 1] = (float(x) if x is not None else px, float(y) if y is not None else py)
+        else:
+            raise CommandError(f"no {kind} {i} on {key}")
+    edits = [(l.a, l.b, mid, lay, wid, vs, tn) for l, mid, lay, wid, vs, tn in work.values()]
+    if edits:
+        window.change_paths(edits)
+    return [_line_info(window, _line(window, k)) for k in work]
+
+
+def net_width_class(window, nets, name):
+    """Give nets a width class (Default, or one of the Defines tab's)."""
+    _busy(window)
+    if name not in window.session.width_class_names():
+        raise CommandError(f"no width class {name!r}")
+    window.set_nets_width_class(list(nets), name)
+    return {n: window.session.width_class_of(n) for n in nets}
+
+
+def add_nets(window, names):
+    """Bring nets into the sandbox (their lines drawn)."""
+    _busy(window)
+    window.add_nets(list(names))
+    return [i.ref for i in window.session.nets]
+
+
+def pref(window, name, value):
+    """A Project setting: track_width, via_diameter / via_drill / via_clearance, dp_tolerance,
+    tune_amplitude / tune_spacing / tune_corner."""
+    _busy(window)
+    window.set_pref(name, value)
+    return state(window)
+
+
+def undo(window):
+    """Undo the last change (the user's or Claude's)."""
+    _busy(window)
+    window.undo()
+    return len(window.undo_stack)
+
+
+def redo(window):
+    """Redo."""
+    _busy(window)
+    window.redo()
+    return len(window.redo_stack)
+
+
+def note(window, text):
+    """A line in the window's status bar, for the user."""
+    window.statusBar().showMessage(f"Claude: {text}")
+    return True
+
+
 COMMANDS = {
     "describe": (describe, False),
     "status": (status, False),
@@ -207,4 +493,19 @@ COMMANDS = {
     "zoom": (zoom, False),
     "lines": (lines, False),
     "crossings": (crossings, False),
+    "routes": (routes, False),
+    "selection": (selection, False),
+    "state": (state, False),
+    "net": (net, False),
+    "pads": (pads, False),
+    "copper": (copper, False),
+    "note": (note, False),
+    "select": (select, True),
+    "set_route": (set_route, True),
+    "edit": (edit, True),
+    "net_width_class": (net_width_class, True),
+    "add_nets": (add_nets, True),
+    "pref": (pref, True),
+    "undo": (undo, True),
+    "redo": (redo, True),
 }
