@@ -123,6 +123,15 @@ T.selectRow(1); V.remove_btn.click(); app.processEvents()
 check(next(l for l in w.lines if l.net == "/DDR3_DQ8").pt_vias() == ["", "", ""] and V.class_names() == ["Default"],
       "removed: the point Default again")
 w.clear_net("/DDR3_DQ8")
+
+# Defines scrolls: the tables keep their rows' height, a short tab gets a scroll bar
+from PySide6.QtWidgets import QScrollArea           # noqa: E402
+for _ in range(6):
+    w.add_width_class(); w.add_via_class()
+w.top_tabs.setCurrentWidget(w.defines); w.left.setSizes([200, 200, 200, 100, 100]); app.processEvents()
+sa = w.defines.findChild(QScrollArea)
+check(w.defines.vias.table.height() >= 7 * w.defines.vias.table.rowHeight(0) and sa.verticalScrollBar().maximum() > 0,
+      f"Defines scrolls (max {sa.verticalScrollBar().maximum()}), tables not squeezed")
 w.close()
 shutil.rmtree(tmp, ignore_errors=True)
 print("OK" if not fails else f"{len(fails)} FAILED")

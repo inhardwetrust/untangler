@@ -49,6 +49,7 @@ class ClassTable(QGroupBox):
         self.table.itemChanged.connect(self._changed)
         self.table.itemSelectionChanged.connect(self._sel)
         bl.addWidget(self.table)
+        self._fit_height()
         row = QHBoxLayout()
         self.add_btn = QPushButton("Add")
         self.add_btn.clicked.connect(self.add_requested.emit)
@@ -82,7 +83,19 @@ class ClassTable(QGroupBox):
             u.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             self.table.setItem(r, last, u)
         self._filling = False
+        self._fit_height()
         self._sel()
+
+    def _fit_height(self):
+        """The table as tall as its rows (no scroll bar of its own): the tab's scroll area scrolls instead,
+        and a table is never squeezed to nothing when the tab is short."""
+        t = self.table
+        h = t.horizontalHeader().height() + 2 * t.frameWidth()
+        h += sum(t.rowHeight(r) for r in range(t.rowCount()))
+        if t.horizontalScrollBar().isVisible():
+            h += t.horizontalScrollBar().height()
+        t.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        t.setFixedHeight(h + 2)
 
     def class_names(self):
         return [self.table.item(r, 0).data(Qt.UserRole) for r in range(self.table.rowCount())]
