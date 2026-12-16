@@ -16,6 +16,10 @@ tmp = tempfile.mkdtemp()
 os.environ["UNTANGLER_SETTINGS"] = os.path.join(tmp, "settings", "settings.json")
 
 from PySide6.QtWidgets import QApplication          # noqa: E402
+from PySide6.QtCore import QPoint, QPointF, Qt        # noqa: E402
+from PySide6.QtTest import QTest                     # noqa: E402
+from PySide6.QtWidgets import QGraphicsSimpleTextItem  # noqa: E402
+from view.scope_tree import KEY_ROLE                 # noqa: E402
 
 from model.session import Session                   # noqa: E402
 from view.main_window import MainWindow             # noqa: E402
@@ -40,6 +44,31 @@ answers = []
 w.ask_text = lambda title, label, text="": answers.pop(0) if answers else None
 L = w.layerpick
 w.add_to_sandbox(["U1", "U6"]); w.add_nets(["/DDR3_DQ8"]); app.processEvents()
+
+
+def eye_click(name):
+    """A real mouse click on the eye of a Work layers row (in the current window)."""
+    P = w.layerpick
+    t = P.tree
+    it = next(P.sandbox.child(i) for i in range(P.sandbox.childCount()) if P.sandbox.child(i).data(0, KEY_ROLE) == name)
+    t.scrollToItem(it)
+    r = t.visualItemRect(it)
+    x = t.header().sectionPosition(1) + t.header().sectionSize(1) // 2
+    QTest.mouseClick(t.viewport(), Qt.LeftButton, Qt.NoModifier, QPoint(x, r.center().y())); app.processEvents()
+
+
+def eye_of(name):
+    return [l.visible for l in w.session.layers if l.ref == name]
+
+
+# a fresh session (the default copper list): a real click on an eye toggles it, and it stays off
+eye_click("B.Cu")
+check(eye_of("B.Cu") == [False], f"fresh session: a click on the B.Cu eye turns it off ({eye_of('B.Cu')})")
+check(not L.tree.selectedItems() and w.view.active_layer == "", "the eye click picks no row, no active layer")
+w._fill_layers(); app.processEvents()
+check(eye_of("B.Cu") == [False], "a refill keeps the eye off (no reset to the default list)")
+eye_click("B.Cu")
+check(eye_of("B.Cu") == [True], "a second click turns it on")
 
 # placement: top right inside the view
 vp = w.view.viewport().geometry(); g = w.layers.geometry()
@@ -194,6 +223,32 @@ check(zline("/DDR3_DQ0") > zline("/DDR3_DQ8"), f"{lower} active: its segment on 
 w.view.set_selection(["/DDR3_DQ8"], []); w.view.set_lines(w.view.lines); app.processEvents()
 check(zline("/DDR3_DQ8") > zline("/DDR3_DQ0"), "a picked net over the active layer")
 w.view.set_selection([], []); w.view.set_lines(w.view.lines); w._layer_picked([]); app.processEvents()
+
+# eye off: the layer's segments, their points and the KiCad pads on it are not drawn, not picked
+w.change_paths([(la.a, la.b, [], ["F.Cu"]), (lb.a, lb.b, [], [])]); app.processEvents()
+kq = lambda net: next(k for k, l in enumerate(w.view.lines) if l.net == net)
+b8 = next(p for p in w.view.pads if p.ref == "U6" and p.number == "B8")
+pad_items = [it for it in next(items for p, items in w.view.pad_items if p is b8)
+             if not isinstance(it, QGraphicsSimpleTextItem)]      # (its text: by zoom)
+check(w.view.line_items[kq("/DDR3_DQ8")].items and all(it.isVisible() for it in pad_items), "F.Cu shown: segment and pad drawn")
+eye_click("F.Cu")
+check(eye_of("F.Cu") == [False], "F.Cu eye off by a click")
+check(not w.view.line_items[kq("/DDR3_DQ8")].items, "its segment (on F.Cu) is not drawn")
+check(w.view.line_items[kq("/DDR3_DQ0")].items, "a segment without a layer still is")
+pa = w.view.lines[kq("/DDR3_DQ8")].points()
+mx, my = (pa[0][0] + pa[1][0]) / 2, (pa[0][1] + pa[1][1]) / 2
+hit = w.view.line_at(w.view.mapFromScene(QPointF(mx, my)))
+check(hit is None or w.view.lines[hit[0]].net != "/DDR3_DQ8", "a hidden segment is not picked")
+check(not any(it.isVisible() for it in pad_items) and w.view.pad_at(b8.x + 0.1, b8.y) is None,
+      "U6 pads (F.Cu only) hidden and not picked")
+fcu = [it for it in w.view.copper_items if it.data(0) == "F.Cu"]
+check(fcu and not any(it.isVisible() for it in fcu), "KiCad F.Cu tracks hidden")
+w.view.set_selection(["/DDR3_DQ8"], []); app.processEvents()
+check(not [h for h in w.view.handles if h[1] == kq("/DDR3_DQ8")], "no points of a hidden segment")
+w.view.set_selection([], []); app.processEvents()
+eye_click("F.Cu")
+check(w.view.line_items[kq("/DDR3_DQ8")].items and all(it.isVisible() for it in pad_items)
+      and w.view.pad_at(b8.x + 0.1, b8.y) is b8, "eye on: segment and pad back")
 
 w.close()
 shutil.rmtree(tmp, ignore_errors=True)

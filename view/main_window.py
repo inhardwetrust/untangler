@@ -1058,6 +1058,7 @@ class MainWindow(QMainWindow):
         layers = board.layers if board else []
         if board and not ses.layers_set:            # a new session: the copper layers to begin with
             ses.layers = [SandboxItem(L.name) for L in layers if L.kind == "copper"]
+            ses.layers_set = True                   # chosen now: a refill must not reset the eyes
         by_name = {L.name: L for L in layers}
 
         def entry(name, virtual=False):

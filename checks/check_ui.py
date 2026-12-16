@@ -56,16 +56,16 @@ w.scope.filter.setText("U"); w.netpick.filter.setText("DQ")
 # pad text: numbers and nets by zoom; the switch
 v_ = w.view
 v_.fit(); app.processEvents()
-far = sum(t.isVisible() for t, _, _ in v_.pad_texts)
+far = sum(t.isVisible() for t, *_ in v_.pad_texts)
 b8 = next(p for p in w.board.footprints["U6"].pads if p.number == "B8")
 v_.zoom_box(b8.x - 1.5, b8.y - 1.5, b8.x + 1.5, b8.y + 1.5); app.processEvents()
-near = [t for t, _, _ in v_.pad_texts if t.isVisible()]
+near = [t for t, *_ in v_.pad_texts if t.isVisible()]
 texts = {t.text() for t in near}
 check(v_.pad_texts and far < len(v_.pad_texts) // 4 and "B8" in texts and "DDR3_DQ14" in texts,
       f"pad text: {far} shown far, near B8 and DDR3_DQ14 among {len(near)}")
-check(not any(t.text().startswith("unconnected-") for t, _, _ in v_.pad_texts), "no text for unconnected pads")
+check(not any(t.text().startswith("unconnected-") for t, *_ in v_.pad_texts), "no text for unconnected pads")
 w.act_pad_text.setChecked(False); app.processEvents()
-check(not any(t.isVisible() for t, _, _ in v_.pad_texts), "Pad text off: all hidden")
+check(not any(t.isVisible() for t, *_ in v_.pad_texts), "Pad text off: all hidden")
 # left column sections: fold / open; the room goes to the others and comes back
 sec = {x.title: x for x in w.sections}
 app.processEvents()
@@ -107,7 +107,7 @@ check(not w.netpick.sandbox.isExpanded() and w.netpick.others.isExpanded(), "Net
 check(w.scope.filter.text() == "U" and w.netpick.filter.text() == "DQ", "filters")
 check(not w.act_copper.isChecked() and w.act_lines.isChecked() and not w.view.show_copper, "toggles")
 check(w.pad_mode.currentData() == "copper" and w.view.pad_colors == "copper", "pad colors mode kept")
-check(not w.act_pad_text.isChecked() and not any(t.isVisible() for t, _, _ in w.view.pad_texts), "Pad text off kept")
+check(not w.act_pad_text.isChecked() and not any(t.isVisible() for t, *_ in w.view.pad_texts), "Pad text off kept")
 sec = {x.title: x for x in w.sections}
 check(not sec["Net classes (lines)"].is_open() and sec["Numbers"].is_open() and not w.classes.isVisible(),
       "folded sections kept")

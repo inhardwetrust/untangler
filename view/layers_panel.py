@@ -5,8 +5,11 @@
 # "Work layers" (with eyes, in their own order, virtual layers too) and
 # "Others" (the board's layers not in work, in KiCad's order).
 # Drag inside Work layers reorders it: the top of the list is drawn on top.
-# The existing copper (tracks, vias) shows only on Work layers with the eye
-# open (pads stay: they are the ends of the nets).
+# A layer is drawn only while it is in Work layers with the eye open: KiCad's
+# tracks on it, the pads only on it (a through pad: while any of its layers
+# is), a via's slice of it (copper colors), and the nets' segments on it with
+# their points (segments without a layer always show). A hidden thing is not
+# picked either. A click on an eye only toggles it: no row picked.
 #
 # It is a child of the view (not of its viewport: the viewport's contents
 # scroll, its children would move with them); the view places it again on

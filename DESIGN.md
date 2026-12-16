@@ -97,8 +97,10 @@ Two parts, a splitter:
     different layers it is a via; an end (a pad) is a via when its
     segment's layer is not one of the pad's layers. A segment with a layer
     is drawn with an outline in the layer's color (virtual: its own; board:
-    KiCad-like defaults) while the layer is shown (in Work layers, eye
-    open; the segment keeps its layer either way); a via gets a white ring. A new point splits a
+    KiCad-like defaults). A segment on a hidden layer (not in Work layers,
+    or its eye closed) is not drawn at all, nor its points, and is not
+    picked; it keeps its layer. A segment without a layer always shows.
+    A via gets a ring. A new point splits a
     segment (both halves keep the layer); a removed point joins two (the
     first's layer, else the second's). Kept in `[[paths]]` as `layers`.
   - **Selection of objects.** A click on a point or a segment picks it (and
@@ -200,8 +202,12 @@ Two parts, a splitter:
     (Color..., new ones get one not in use). Drag inside Work layers
     reorders it. The existing copper follows the panel: tracks show only
     on Work layers with the eye open, the top of the list drawn on top;
-    vias while any copper layer is shown; pads always (they are the ends
-    of the nets). The Copper toggle still hides all copper.
+    vias while any copper layer is shown (copper colors: each slice with
+    its own layer); a pad while any of its layers is shown (a BGA ball on
+    F.Cu goes with the F.Cu eye; hidden pads are not picked). The Copper
+    toggle still hides all copper. A click on an eye only toggles it (no
+    row picked, so no active layer change). A new session's default list
+    (the copper layers) counts as chosen at once: a refill keeps the eyes.
   - **Only the nets in the Nets Sandbox (eye open, folder eye open) draw connection
     lines**; an empty Nets Sandbox draws none. The netclass checkboxes
     filter further.

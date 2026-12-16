@@ -67,6 +67,18 @@ class _Tree(QTreeWidget):
     """Drops are not done by the tree: they become a request (the window refills)."""
     dropped = Signal(object, bool)      # the target item (None = nowhere), dropped on its lower half
 
+    def mousePressEvent(self, event):
+        """A click on an eye (column 1) toggles it and leaves the selection alone (the window refills
+        the tree on a toggle: the row under the mouse goes, so no press / release pair either)."""
+        pos = event.position().toPoint()
+        item = self.itemAt(pos)
+        if (event.button() == Qt.LeftButton and item is not None and self.columnAt(pos.x()) == 1
+                and not event.modifiers() and item.data(1, VISIBLE_ROLE) is not None):
+            event.accept()
+            self.itemClicked.emit(item, 1)
+            return
+        super().mousePressEvent(event)
+
     def dropEvent(self, event):
         pos = event.position().toPoint()
         target = self.itemAt(pos)

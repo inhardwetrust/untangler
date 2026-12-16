@@ -10,7 +10,10 @@
 # are shown as squares (the ends small and grey: they do not move); a
 # selected object is drawn yellow. Any change made here emits
 # `selection_changed`.
-# Layers: a segment with a layer gets an outline in the layer's color
+# Layers: a segment on a hidden layer is not drawn (nor its points, nor
+# picked); see layer_shown. KiCad pads on hidden layers go the same way
+# (`hidden_pads`, in _apply_copper).
+# A segment with a layer gets an outline in the layer's color
 # (`layer_colors`) when the layer is shown (`shown_layers`: in Work layers,
 # eye open); a point that is a via (see connections.py) gets a ring.
 #
@@ -171,7 +174,10 @@ class SandboxView(QGraphicsView):
         self.via_items = {}             # via key -> (Via, its items)
         self.nc_pads = []               # pads connected to nothing in KiCad: drawn see-through
         self.suppressed_vias = set()    # via keys drawn grey and see-through (see via_key)
-        self.pad_texts = []             # (text item, "number" | "net", its letters' height in mm)
+        self.pad_texts = []             # (text item, "number" | "net", its letters' height in mm, pad)
+        self.pad_items = []             # (pad, its items: shape, slices, swap ring, text)
+        self.hidden_pads = set()        # id(pad) of the pads on no shown layer (their eyes closed)
+        self._cur_pad = None            # while building: the current pad's item list
         self.show_pad_text = True
         self._pad_mark = None
         self._pair = []                 # the segments picked with Shift, in order (at most 2)
@@ -196,8 +202,10 @@ class SandboxView(QGraphicsView):
         """Draw the footprints `refs` (visible ones), their surrounding copper and `lines`."""
         sc = self.scene()
         sc.clear()
+        self._pad_mark = None                   # cleared with the scene
         keep_pad = self.picked_pad
         self.board, self.pads, self.pad_texts, self.nc_pads = board, [], [], []
+        self.pad_items, self.hidden_pads = [], set()
         self.copper_items, self.line_items, self.handles, self.highlight = [], [], [], None
         fps = [board.footprints[r] for r in refs if r in board.footprints]
         box = union_box((f.bbox() for f in fps), margin)
@@ -247,6 +255,8 @@ class SandboxView(QGraphicsView):
         for f in fps:
             for p in f.pads:
                 self.pads.append(p)
+                self._cur_pad = []
+                self.pad_items.append((p, self._cur_pad))
                 if not p.net or p.net.startswith("unconnected-") or uses.get(p.net, 0) < 2:
                     self.nc_pads.append(p)
                 if self.pad_colors == "copper" and len(p.layers) > 1:     # on several layers: slices
@@ -255,8 +265,8 @@ class SandboxView(QGraphicsView):
                     for i, lay in enumerate(p.layers):
                         item = QGraphicsPathItem(shape.intersected(pie_path(p.x, p.y, r, len(p.layers), i)))
                         item.setPen(Qt.NoPen); item.setBrush(QBrush(_qc(self._layer_rgb(lay), 230)))
-                        item.setZValue(Z_PAD)
-                        sc.addItem(item)
+                        item.setZValue(Z_PAD); item.setData(1, lay)
+                        sc.addItem(item); self._cur_pad.append(item)
                     self._swap_ring(f, p)
                     self._pad_text(p, (60, 60, 60))
                     continue
@@ -269,9 +279,10 @@ class SandboxView(QGraphicsView):
                 else:
                     item = QGraphicsPathItem(pad_path(p))
                 item.setPen(Qt.NoPen); item.setBrush(brushes[col]); item.setZValue(Z_PAD)
-                sc.addItem(item)
+                sc.addItem(item); self._cur_pad.append(item)
                 self._swap_ring(f, p)
                 self._pad_text(p, col)
+        self._cur_pad = None
         self._dim_nc_pads()
         for f in fps:
             x0, y0, _, _ = f.bbox()
@@ -309,13 +320,15 @@ class SandboxView(QGraphicsView):
             y = cy - br.height() * sc / 2 if kind == "number" else box.center().y() + h * 0.08
             t.setPos(box.center().x() - br.width() * sc / 2, y)
             self.scene().addItem(t)
-            self.pad_texts.append((t, kind, br.height() * sc * 0.7))      # ~ the letters' height, mm
+            self.pad_texts.append((t, kind, br.height() * sc * 0.7, p))   # ~ the letters' height, mm
+            if self._cur_pad is not None:
+                self._cur_pad.append(t)
 
     def update_pad_text(self):
         """Pad numbers / nets on or off by the pads' size on screen (and the toolbar's switch)."""
         s = self.transform().m11()
-        for t, kind, tall in self.pad_texts:
-            t.setVisible(self.show_pad_text and tall * s >= PAD_TEXT_PX)
+        for t, kind, tall, p in self.pad_texts:
+            t.setVisible(self.show_pad_text and tall * s >= PAD_TEXT_PX and id(p) not in self.hidden_pads)
 
     def set_pad_text_visible(self, on):
         self.show_pad_text = bool(on)
@@ -362,6 +375,8 @@ class SandboxView(QGraphicsView):
             ring.setPen(self._pen(SWAPPED, 255, 2, True)); ring.setBrush(Qt.NoBrush)
             ring.setZValue(Z_PAD + 0.1)
             self.scene().addItem(ring)
+            if self._cur_pad is not None:
+                self._cur_pad.append(ring)
 
     def _layer_rgb(self, layer):
         return self.layer_colors.get(layer) or LAYER_COLORS.get(layer, OTHER_COPPER)
@@ -405,8 +420,10 @@ class SandboxView(QGraphicsView):
         layers = l.seg_layers()
         for s, (x0, y0, x1, y1) in enumerate(l.segments()):
             lay = layers[s]
+            if not self.layer_shown(lay):               # its layer's eye closed: not drawn, not picked
+                continue
             zs = z + self.layer_rank(lay)
-            if lay and (self.shown_layers is None or lay in self.shown_layers):   # the layer's outline, under the line
+            if lay:                                     # the layer's outline, under the line
                 o = QGraphicsLineItem(x0, y0, x1, y1)
                 o.setPen(self._pen(self.layer_colors.get(lay, (160, 160, 160)), 230, max(w, 1) + 2 * OUTLINE_PX, True))
                 o.setZValue(zs - 0.005)
@@ -419,7 +436,7 @@ class SandboxView(QGraphicsView):
                 h.setPen(self._pen((255, 230, 0), 255, 3, True)); h.setZValue(Z_HIGHLIGHT)
                 out.append(h)
         for idx, ((x, y), kind) in enumerate(zip(l.points(), l.point_kinds())):
-            if kind.endswith("via"):                    # a ring where the layer changes: half in each layer's color
+            if kind.endswith("via") and self.point_shown(l, layers, idx):   # a ring where the layer changes
                 out += self._via_mark(x, y, idx, l, layers, z + 0.45)
         for it in out:
             it.setVisible(self.show_lines)
@@ -447,6 +464,14 @@ class SandboxView(QGraphicsView):
             out.append(it)
         return out
 
+    def layer_shown(self, lay):
+        """A segment on `lay` is drawn: no layer, or a layer in Work layers with the eye open."""
+        return not lay or self.shown_layers is None or lay in self.shown_layers
+
+    def point_shown(self, l, layers, i):
+        """Point i of line l is drawn when a segment next to it is."""
+        return any(self.layer_shown(layers[s]) for s in (i - 1, i) if 0 <= s < len(layers))
+
     def _redraw_line(self, k):
         for it in self.line_items[k].items:
             self.scene().removeItem(it)
@@ -463,7 +488,10 @@ class SandboxView(QGraphicsView):
             if l.net not in self.selected:
                 continue
             pts = l.points()
+            layers = l.seg_layers()
             for i, (x, y) in enumerate(pts):
+                if not self.point_shown(l, layers, i):
+                    continue
                 end = i in (0, len(pts) - 1)
                 hp = HANDLE_PX - 1 if end else HANDLE_PX
                 h = QGraphicsRectItem(-hp, -hp, 2 * hp, 2 * hp)
@@ -482,7 +510,7 @@ class SandboxView(QGraphicsView):
             self._pad_mark = None
         self.picked_pad = pid or ""
         p = next((p for p in self.pads if f"{p.ref}.{p.number}" == pid), None) if pid else None
-        if p is not None:
+        if p is not None and id(p) not in self.hidden_pads:
             self._pad_mark = QGraphicsPathItem(pad_path(p))
             self._pad_mark.setPen(self._pen((255, 230, 0), 255, 2, True)); self._pad_mark.setBrush(Qt.NoBrush)
             self._pad_mark.setZValue(Z_HIGHLIGHT)
@@ -529,13 +557,27 @@ class SandboxView(QGraphicsView):
         any_copper = order is None or any(n.endswith(".Cu") for n in order)
         for it in self.copper_items:
             layer = it.data(0)
-            if layer == "via":
-                it.setVisible(self.show_copper and any_copper)
+            if layer == "via":                      # a ring: while any copper shows; a slice: its own layer
+                sl = it.data(1)
+                it.setVisible(self.show_copper and (any_copper if not sl else order is None or sl in rank))
                 continue
             shown = order is None or layer in rank
             it.setVisible(self.show_copper and shown)
             if order is not None and shown:           # between Z_COPPER_B and Z_VIA, the top of the list highest
                 it.setZValue(Z_COPPER_B + (len(order) - rank[layer]) / (len(order) + 1) * (Z_VIA - Z_COPPER_B))
+        # KiCad pads: hidden when none of their layers is shown (a slice: when its own layer is not)
+        self.hidden_pads = set()
+        for p, items in self.pad_items:
+            off = order is not None and p.layers and not any(n in rank for n in p.layers)
+            if off:
+                self.hidden_pads.add(id(p))
+            for it in items:
+                sl = it.data(1)
+                it.setVisible(not off and (not sl or order is None or sl in rank))
+        if self.picked_pad and self._pad_mark is not None:
+            self._pad_mark.setVisible(not any(id(p) in self.hidden_pads for p, _ in self.pad_items
+                                              if f"{p.ref}.{p.number}" == self.picked_pad))
+        self.update_pad_text()
 
     def layer_rank(self, lay):
         """Where a segment on `lay` stacks inside its band (0..0.4): the active layer highest, then the
@@ -590,7 +632,10 @@ class SandboxView(QGraphicsView):
         best, bd = None, PICK_PX + 1e-9
         for k, l in enumerate(self.lines):
             pts = [self._px(*p) for p in l.points()]
+            layers = l.seg_layers()
             for s in range(len(pts) - 1):
+                if not self.layer_shown(layers[s]):
+                    continue
                 d, _ = _seg_dist(pos.x(), pos.y(), *pts[s], *pts[s + 1])
                 d -= 0.5 if l.net in self.selected else 0       # ties go to a selected net
                 if d < bd:
@@ -893,6 +938,8 @@ class SandboxView(QGraphicsView):
     def pad_at(self, x, y):
         best, bd = None, 1e9
         for p in self.pads:
+            if id(p) in self.hidden_pads:
+                continue
             r = max(p.sx, p.sy) / 2
             d = math.hypot(p.x - x, p.y - y)
             if d <= r and d < bd:

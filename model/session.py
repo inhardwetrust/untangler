@@ -215,6 +215,7 @@ class Session:
         for l in self.layers:
             if l.ref == name:
                 l.visible = bool(visible)
+        self.layers_set = True
 
     def add_virtual_layer(self, name, taken=()):
         """A new virtual layer at the end of Work layers; `taken`: the board's layer names. Error text or ""."""
