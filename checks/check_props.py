@@ -106,8 +106,25 @@ combo.setCurrentIndex(1); combo.activated.emit(1); app.processEvents(); app.proc
 dq8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
 check(dq8.seg_layers() == ["F.Cu"] and w.session.paths[k8][2] == ["F.Cu"], "Layer set through the panel: F.Cu")
 check(P.widgets["layer"].currentText() == "F.Cu", "the panel shows it")
-outl = [it for it in v.line_items[v.index[k8]].items if it.pen().widthF() > 5]
-check(len(outl) == 1 and outl[0].pen().color().red() == 200, "the segment has an outline in F.Cu's color")
+outl = [it for it in v.line_items[v.index[k8]].items if not it.pen().isCosmetic()]
+check(len(outl) == 1 and outl[0].pen().color().red() == 200, "the segment is a track in F.Cu's color")
+check(abs(outl[0].pen().widthF() - 0.1) < 1e-9, f"its real width: the default 0.1 mm ({outl[0].pen().widthF()})")
+
+# the Project tab: the default track width, kept in session.toml, redrawn, scales with the zoom
+w.top_tabs.setCurrentWidget(w.prefs)
+w.prefs.track_width.setValue(0.25); app.processEvents()
+outl = [it for it in v.line_items[v.index[k8]].items if not it.pen().isCosmetic()]
+check(outl and abs(outl[0].pen().widthF() - 0.25) < 1e-9 and w.session.track_width == 0.25,
+      "Project tab: track width 0.25 mm drawn")
+check("track_width = 0.25" in open(w.session.path, encoding="utf8").read(), "kept in session.toml")
+from model.session import Session as _S             # noqa: E402
+check(_S.load(w.session.path).track_width == 0.25, "read back")
+z0 = v.transform().m11(); px0 = 0.25 * z0
+v.scale(4, 4); app.processEvents()
+check(abs(0.25 * v.transform().m11() - 4 * px0) < 1e-6, "zoom in x4: the track 4x wider on screen")
+v.scale(0.25, 0.25)
+w.prefs.track_width.setValue(0.1); app.processEvents()
+w.top_tabs.setCurrentWidget(w.props)
 check(dq8.point_kinds() == ["pad", "pad"], "F.Cu on F.Cu pads: no via")
 
 # double click adds a point (picked), then the second half goes to B.Cu -> the point is a via
@@ -192,11 +209,11 @@ w.ask_text = lambda *a, **k: "draft"
 w.new_virtual_layer(); app.processEvents()
 w.edit_property("layer", "draft"); app.processEvents()
 col = next(l.color for l in w.session.layers if l.ref == "draft")
-outl = [it for it in v.line_items[v.index[k8]].items if it.pen().widthF() > 5]
+outl = [it for it in v.line_items[v.index[k8]].items if not it.pen().isCosmetic()]
 check(any((it.pen().color().red(), it.pen().color().green(), it.pen().color().blue()) == col for it in outl),
       "a virtual layer's color on the outline")
 w.layerpick.visibility_requested.emit("draft", False); app.processEvents()
-outl = lambda: [it for it in v.line_items[v.index[k8]].items if it.pen().widthF() > 5]
+outl = lambda: [it for it in v.line_items[v.index[k8]].items if not it.pen().isCosmetic()]
 check(not any((it.pen().color().red(), it.pen().color().green(), it.pen().color().blue()) == col for it in outl()),
       "the virtual layer's eye off: its outline goes")
 check(next(l for l in w.lines if l.net == "/DDR3_DQ8").seg_layers()[0] == "draft", "the segment keeps its layer")
@@ -208,7 +225,7 @@ check(any((it.pen().color().red(), it.pen().color().green(), it.pen().color().bl
       "eye on: back")
 w.ask_color = lambda rgb, t: (1, 2, 3)
 w.color_virtual_layer("draft"); app.processEvents()
-outl = [it for it in v.line_items[v.index[k8]].items if it.pen().widthF() > 5]
+outl = [it for it in v.line_items[v.index[k8]].items if not it.pen().isCosmetic()]
 check(any(it.pen().color().red() == 1 for it in outl), "a new color redraws the outline")
 
 # right click on a segment: picks it alone, asks for the menu; a right drag pans, no menu

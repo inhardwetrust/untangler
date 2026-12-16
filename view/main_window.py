@@ -24,7 +24,7 @@ import shutil
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QMenu, QMessageBox, QFileDialog, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QSplitter,
-                               QToolBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QSizePolicy, QTabWidget, QToolBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import app_settings
 from kicad import pcb_swap
@@ -38,6 +38,7 @@ from view.sandbox_view import LINE_DEFAULT, SandboxView
 from model.board import natural_key
 from view.layers_panel import LayersPanel
 from view.section import Section
+from view.project_prefs import ProjectPrefs
 from view.properties import MIXED as MIXED_NETS, Field, PropertiesPanel
 from view.scope_tree import swatch_icon, Entry, FolderPicker
 
@@ -110,9 +111,16 @@ class MainWindow(QMainWindow):
         left = self.left = QSplitter(Qt.Vertical)
         self.props = PropertiesPanel()
         self.props.edited.connect(self.edit_property)
+        self.prefs = ProjectPrefs()
+        self.prefs.changed.connect(self.set_pref)
+        self.top_tabs = QTabWidget()            # the top widget: the selection's properties / the project's
+        self.top_tabs.setDocumentMode(True)
+        self.top_tabs.addTab(self.props, "Selection")
+        self.top_tabs.addTab(self.prefs, "Project")
+        self.top_tabs.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
         self.scope.tree.setHeaderLabels(["Name", ""])
         self.netpick.tree.setHeaderLabels(["Name", ""])
-        self.sections = [Section("Properties", self.props), Section("Import scope", self.scope),
+        self.sections = [Section("Properties", self.top_tabs), Section("Import scope", self.scope),
                          Section("Nets", self.netpick), Section("Net classes (lines)", self.classes),
                          Section("Numbers", self.numbers)]
         self.section_sizes = {}                 # title -> height before it was folded
@@ -994,6 +1002,8 @@ class MainWindow(QMainWindow):
         self.view.layer_colors = self.layer_colors()
         self.view.shown_layers = set(ses.layers_shown())
         self.view.suppressed_vias = set(ses.suppressed_vias)
+        self.view.track_width = ses.track_width
+        self.prefs.set_values(ses)
         self.view.layer_order = [x.ref for x in ses.layers]
         if board:
             self.view.build(board, self._refs(), self.lines, ses.margin)
@@ -1081,6 +1091,15 @@ class MainWindow(QMainWindow):
             self.view.set_active_layer(name)
             if name:
                 self.statusBar().showMessage(f"active layer: {name} (drawn over the others)")
+
+    def set_pref(self, name, value):
+        """A project preference changed in the Project tab: kept in the session, drawn."""
+        if name == "track_width":
+            self.session.track_width = float(value)
+            self.view.track_width = float(value)
+            self.view.set_lines(self.view.lines)
+        err = self.session.save()
+        self.statusBar().showMessage(f"session not saved: {err}" if err else f"{name} = {value}")
 
     def _layers_changed(self):
         err = self.session.save()
@@ -1207,6 +1226,7 @@ class MainWindow(QMainWindow):
                 "folded": {"scope": self.scope.folded(), "nets": self.netpick.folded(),
                            "layers": self.layerpick.folded()},
                 "layers_panel_open": self.layers.is_open,
+                "top_tab": self.top_tabs.currentIndex(),
                 "filters": {"scope": self.scope.filter.text(), "nets": self.netpick.filter.text()},
                 "copper": self.act_copper.isChecked(), "lines": self.act_lines.isChecked(),
                 "pad_text": self.act_pad_text.isChecked(),
@@ -1239,6 +1259,8 @@ class MainWindow(QMainWindow):
                     self.setWindowState(self.windowState() | Qt.WindowMaximized)
             except (KeyError, TypeError, ValueError):
                 pass
+        if isinstance(d.get("top_tab"), int) and 0 <= d["top_tab"] < self.top_tabs.count():
+            self.top_tabs.setCurrentIndex(d["top_tab"])
         secs = d.get("sections") if isinstance(d.get("sections"), dict) else {}
         for sec in self.sections:
             st = secs.get(sec.title)

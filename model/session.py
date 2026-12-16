@@ -7,6 +7,7 @@
 #   version = 1
 #   margin = 2.0                       # mm of existing copper around the sandbox parts
 #   hidden_classes = ["Default"]       # netclasses whose lines are not drawn
+#   track_width = 0.1                  # project preference: a segment's width (mm) once it has a layer
 #
 #   [[sandbox]]                        # footprints in the sandbox
 #   ref = "U1"
@@ -102,12 +103,17 @@ class Folder:
                 s.visible = bool(visible)
 
 
+DEFAULT_TRACK_WIDTH = 0.1          # mm: the draft width (the final widths come later, in KiCad)
+TRACK_WIDTH_MIN, TRACK_WIDTH_MAX = 0.01, 5.0
+
+
 @dataclass
 class Session:
     sandbox: list = field(default_factory=list)          # SandboxItem (footprints), in the order added
     nets: list = field(default_factory=list)             # SandboxItem (net names, with their folder)
     net_folders: list = field(default_factory=list)      # SandboxItem (folder names), in order
     margin: float = 2.0
+    track_width: float = DEFAULT_TRACK_WIDTH             # mm: a segment with a layer is drawn this wide
     hidden_classes: list = field(default_factory=list)
     layers: list = field(default_factory=list)           # SandboxItem: the Work layers, in order
     layers_set: bool = False                             # False: not chosen yet (the window puts copper in)
@@ -298,6 +304,8 @@ class Session:
             with open(path, "rb") as f:
                 d = tomllib.load(f)
             s.margin = float(d.get("margin", 2.0))
+            tw = float(d.get("track_width", DEFAULT_TRACK_WIDTH))
+            s.track_width = tw if TRACK_WIDTH_MIN <= tw <= TRACK_WIDTH_MAX else DEFAULT_TRACK_WIDTH
             s.hidden_classes = [str(c) for c in d.get("hidden_classes", [])]
             s.sandbox = [SandboxItem(str(it["ref"]), bool(it.get("visible", True))) for it in d.get("sandbox", [])]
             s.net_folders = [SandboxItem(str(it["name"]), bool(it.get("visible", True)))
@@ -328,7 +336,7 @@ class Session:
     def dumps(self):
         q = lambda t: '"' + t.replace("\\", "\\\\").replace('"', '\\"') + '"'
         b = lambda v: "true" if v else "false"
-        out = [f"version = {FORMAT_VERSION}", f"margin = {self.margin!r}",
+        out = [f"version = {FORMAT_VERSION}", f"margin = {self.margin!r}", f"track_width = {self.track_width!r}",
                "hidden_classes = [" + ", ".join(q(c) for c in self.hidden_classes) + "]"] + \
               (["layers_set = true"] if self.layers_set else []) + [""]
         for it in self.sandbox:

@@ -96,13 +96,20 @@ Two parts, a splitter:
     follows from the layers, it is not stored: between two segments on
     different layers it is a via; an end (a pad) is a via when its
     segment's layer is not one of the pad's layers. A segment with a layer
-    is drawn with an outline in the layer's color (virtual: its own; board:
-    KiCad-like defaults). A segment on a hidden layer (not in Work layers,
+    is drawn as a track: the layer's color (virtual: its own; board:
+    KiCad-like defaults), real width in mm (the project's default track
+    width, Project tab), so it scales with the zoom like a KiCad track; the
+    thin net-colored line stays over it. A segment without a layer is the
+    thin line only. A wide track is picked anywhere on it. A segment on a hidden layer (not in Work layers,
     or its eye closed) is not drawn at all, nor its points, and is not
     picked; it keeps its layer. A segment without a layer always shows.
     A via gets a ring. A new point splits a
     segment (both halves keep the layer); a removed point joins two (the
     first's layer, else the second's). Kept in `[[paths]]` as `layers`.
+  - **Top widget: two tabs.** "Selection" (the Properties of what is
+    picked) and "Project": the project's preferences, kept in
+    `session.toml` (`track_width = 0.1`, the default track width, mm). The
+    tab shown is kept in ui.json.
   - **Selection of objects.** A click on a point or a segment picks it (and
     its net; where several points lie in one place, an end of the picked
     segment, or a picked point, wins; the segment's pick then goes, so a

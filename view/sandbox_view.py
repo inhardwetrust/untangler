@@ -13,9 +13,10 @@
 # Layers: a segment on a hidden layer is not drawn (nor its points, nor
 # picked); see layer_shown. KiCad pads on hidden layers go the same way
 # (`hidden_pads`, in _apply_copper).
-# A segment with a layer gets an outline in the layer's color
-# (`layer_colors`) when the layer is shown (`shown_layers`: in Work layers,
-# eye open); a point that is a via (see connections.py) gets a ring.
+# A segment with a layer is drawn as a track: the layer's color
+# (`layer_colors`), real width in mm (`track_width`, the project's default;
+# it scales with the zoom like KiCad's tracks), the thin net-colored line
+# over it; a point that is a via (see connections.py) gets a ring.
 #
 # Mouse:
 # - wheel zooms at the cursor; middle or right drag pans; F / Home fits;
@@ -62,7 +63,7 @@ VIA_COLOR = (170, 170, 170)
 PICKED = QColor(255, 230, 0)            # a selected object
 SWAPPED = (255, 150, 0)                 # the ring of a pad whose net a local swap changed
 THROUGH_PAD = (227, 183, 46)            # a pad on every copper layer, in copper colors (KiCad's "through-hole pads")
-OUTLINE_PX = 4                          # the layer outline: this many pixels on each side of the line
+TRACK_ALPHA = 200                       # a segment with a layer: its track, in the layer's color
 VIA_MARK_R = 0.22                       # mm, the ring of a via point
 PICK_PX = 5                             # how close (pixels) a click must be to a line or a point
 HANDLE_PX = 4                           # half size of a point's square
@@ -164,7 +165,8 @@ class SandboxView(QGraphicsView):
         self.handles = []               # (item, line index, point index)
         self.selected = set()           # the selected nets
         self.objects = set()            # ("seg" | "pt", line key, index) of the selected nets' lines
-        self.layer_colors = {}          # layer name -> (r, g, b): the outline of a segment on it
+        self.layer_colors = {}          # layer name -> (r, g, b): the track of a segment on it
+        self.track_width = 0.1          # mm: a segment with a layer is drawn as a track this wide
         self.shown_layers = None        # layers whose outlines are drawn (Work layers, eye open); None = all
         self.layer_order = []           # Work layers, top of the list first: how segments stack
         self.index = {}                 # line key -> line index
@@ -423,9 +425,9 @@ class SandboxView(QGraphicsView):
             if not self.layer_shown(lay):               # its layer's eye closed: not drawn, not picked
                 continue
             zs = z + self.layer_rank(lay)
-            if lay:                                     # the layer's outline, under the line
+            if lay:                                     # the track: real width in mm, the layer's color, under the line
                 o = QGraphicsLineItem(x0, y0, x1, y1)
-                o.setPen(self._pen(self.layer_colors.get(lay, (160, 160, 160)), 230, max(w, 1) + 2 * OUTLINE_PX, True))
+                o.setPen(self._pen(self.layer_colors.get(lay, (160, 160, 160)), TRACK_ALPHA, self.track_width))
                 o.setZValue(zs - 0.005)
                 out.append(o)
             item = QGraphicsLineItem(x0, y0, x1, y1)
@@ -630,6 +632,7 @@ class SandboxView(QGraphicsView):
         if not self.show_lines:
             return None
         best, bd = None, PICK_PX + 1e-9
+        wide = max(0.0, self.track_width * self.transform().m11() / 2 - PICK_PX)   # a wide track: all of it
         for k, l in enumerate(self.lines):
             pts = [self._px(*p) for p in l.points()]
             layers = l.seg_layers()
@@ -637,6 +640,7 @@ class SandboxView(QGraphicsView):
                 if not self.layer_shown(layers[s]):
                     continue
                 d, _ = _seg_dist(pos.x(), pos.y(), *pts[s], *pts[s + 1])
+                d -= wide if layers[s] else 0
                 d -= 0.5 if l.net in self.selected else 0       # ties go to a selected net
                 if d < bd:
                     best, bd = (k, s), d
