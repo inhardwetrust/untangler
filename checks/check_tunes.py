@@ -1,0 +1,119 @@
+# check_tunes.py — length tuning: the meander model (shape, added length), a segment's
+# meander (Selection tab, right-click menu, Project defaults), drawn as a polyline, the
+# length + delta in Properties, net length, kept through new / removed points and
+# segment moves, undo, Clear net, session.toml.
+
+import os
+import shutil
+import sys
+import tempfile
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, HERE)
+from test_board import board_stem  # noqa: E402
+tmp = tempfile.mkdtemp()
+os.environ["UNTANGLER_SETTINGS"] = os.path.join(tmp, "settings", "settings.json")
+
+from PySide6.QtCore import QPointF, Qt              # noqa: E402
+from PySide6.QtTest import QTest                    # noqa: E402
+from PySide6.QtWidgets import QApplication, QGraphicsPathItem   # noqa: E402
+
+from model.meander import meander_added, meander_points, meander_steps, polyline_length   # noqa: E402
+from model.session import Session                   # noqa: E402
+from view.main_window import MainWindow             # noqa: E402
+
+SRC = board_stem()
+for ext in (".kicad_pcb", ".kicad_pro"):
+    shutil.copy(SRC + ext, os.path.join(tmp, "b" + ext))
+fails = []
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+def check(cond, text):
+    if not cond:
+        fails.append(text)
+    print(("ok   " if cond else "FAIL ") + text)
+
+
+# ---- model ----
+for L in (2.0, 3.05, 10.0):
+    pts = meander_points(0, 0, L, 0, 1.0, 0.4)
+    check(abs(polyline_length(pts) - L - meander_added(L, 1.0, 0.4)) < 1e-9 and pts[0] == (0, 0) and pts[-1] == (L, 0),
+          f"L {L}: polyline = L + n x A (n {meander_steps(L, 0.4)})")
+check(max(abs(p[1]) for p in meander_points(0, 0, 5, 0, 1.0, 0.4)) == 0.5, "amplitude: +-A/2 around the axis")
+check(meander_points(0, 0, 0.7, 0, 1.0, 0.4) == [(0, 0), (0.7, 0)] and meander_added(0.7, 1.0, 0.4) == 0, "too short: straight")
+p = meander_points(0, 0, 0, 5, 1.0, 0.4)
+check(max(abs(q[0]) for q in p) == 0.5, "any direction: across the segment")
+
+app = QApplication.instance() or QApplication([])
+w = MainWindow(os.path.join(tmp, "b.kicad_pro"), use_live=False)
+w.resize(1300, 800); w.show(); app.processEvents()
+w.add_to_sandbox(["U1", "U6"]); w.add_nets(["/DDR3_DQ8"]); app.processEvents()
+v, P = w.view, w.props
+l = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+w.change_paths([(l.a, l.b, [(195, 70), (205, 70)], ["F.Cu"] * 3)]); app.processEvents()
+key = next(l.key for l in w.lines if l.net == "/DDR3_DQ8")
+line = lambda: next(l for l in w.lines if l.net == "/DDR3_DQ8")
+base = w.net_stats("/DDR3_DQ8")[0]
+
+# Project defaults
+w.prefs.tune["amplitude"].setValue(0.8); w.prefs.tune["spacing"].setValue(0.5); app.processEvents()
+check(w.session.tune_default == (0.8, 0.5), "Project: new meander 0.8 / 0.5")
+
+# on through Properties
+v.set_selection(["/DDR3_DQ8"], [("seg", key, 1)]); w.update_props(); app.processEvents()
+check(P.widgets["tune"].currentText() == "(none)" and P.widgets["length"].text() == "10.000", "segment: no meander, 10.000")
+c = P.widgets["tune"]; i = c.findData("on"); c.setCurrentIndex(i); c.activated.emit(i); app.processEvents()
+n = meander_steps(10, 0.5)
+check(line().seg_tunes() == [None, (0.8, 0.5), None], f"meander on with the defaults {line().seg_tunes()}")
+check(P.widgets["length"].text() == f"{10 + n * 0.8:.3f}  (+{n * 0.8:.3f} meander)", f"Length + delta: {P.widgets['length'].text()}")
+check(abs(w.net_stats("/DDR3_DQ8")[0] - base - n * 0.8) < 1e-6, "net length includes it")
+k = v.index[key]
+paths = [it for it in v.line_items[k].items if isinstance(it, QGraphicsPathItem) and it.data(0) != "via ring"]
+check(len(paths) >= 2 and paths[0].path().elementCount() == len(meander_points(195, 70, 205, 70, 0.8, 0.5)),
+      f"drawn as the meander polyline (track + line: {len(paths)})")
+# edit amplitude / spacing
+P.widgets["tune_amp"].setText("1.2"); P.widgets["tune_amp"].editingFinished.emit(); app.processEvents()
+check(line().seg_tunes()[1] == (1.2, 0.5), f"amplitude edited: {line().seg_tunes()[1]}")
+P.widgets["tune_spacing"].setText("0.4"); P.widgets["tune_spacing"].editingFinished.emit(); app.processEvents()
+check(line().seg_tunes()[1] == (1.2, 0.4), "spacing edited")
+P.widgets["tune_spacing"].setText("0"); P.widgets["tune_spacing"].editingFinished.emit(); app.processEvents()
+check(line().seg_tunes()[1] == (1.2, 0.4), "a bad spacing refused")
+check(w.session.tune_default == (0.8, 0.5), "the defaults stay")
+# picked anywhere in its band
+v.fit(); v.centerOn(200, 70); v.scale(6, 6); app.processEvents()
+v.set_selection([], []); app.processEvents()
+hit = v.line_at(v.mapFromScene(QPointF(200.2, 70.5)))
+check(hit is not None and v.lines[hit[0]].net == "/DDR3_DQ8" and hit[1] == 1, "picked on the meander's edge")
+
+# through a new point (both halves keep it), undo; a segment move keeps it on the moved one
+v.set_selection(["/DDR3_DQ8"], []); app.processEvents()
+QTest.mouseDClick(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(QPointF(200, 70))); app.processEvents()
+check(line().seg_tunes() == [None, (1.2, 0.4), (1.2, 0.4), None], f"a new point: both halves {line().seg_tunes()}")
+w.undo(); app.processEvents()
+check(line().seg_tunes() == [None, (1.2, 0.4), None], "undo")
+
+# right-click menu: remove, add
+m = w.segment_menu(key, 1)
+rm = next(a for a in m.actions() if a.text() == "Remove meander")
+check(rm.isEnabled(), "menu: Remove meander")
+rm.trigger(); app.processEvents()
+check(line().seg_tunes() == [None, None, None], "removed from the menu")
+m = w.segment_menu(key, 1)
+next(a for a in m.actions() if a.text().startswith("Add meander")).trigger(); app.processEvents()
+check(line().seg_tunes()[1] == (0.8, 0.5), "added from the menu (defaults)")
+
+# kept; Clear layers keeps, Clear net drops
+check("tunes = [[], [0.8, 0.5], []]" in open(w.session.path, encoding="utf8").read(), "kept in [[paths]]")
+s = Session.load(w.session.path)
+check(s.tune_default == (0.8, 0.5) and list(s.paths.values())[0][5] == [None, (0.8, 0.5), None], "read back")
+w.clear_net_layers("/DDR3_DQ8"); app.processEvents()
+check(line().seg_tunes()[1] == (0.8, 0.5), "Clear layers keeps the meander")
+w.clear_net("/DDR3_DQ8"); app.processEvents()
+check(not any(line().seg_tunes()), "Clear net drops it")
+w.close()
+shutil.rmtree(tmp, ignore_errors=True)
+print("OK" if not fails else f"{len(fails)} FAILED")
+sys.exit(1 if fails else 0)

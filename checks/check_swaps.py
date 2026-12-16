@@ -45,8 +45,8 @@ def check(cond, text):
 # ---- model ----
 paths = {"U1.E2|U6.D7": ("U1.E2", [(1.0, 2.0)], ["F.Cu", "B.Cu"], ["fine", ""]), "U1.H1|U6.B8": ("U6.B8", [], ["In1.Cu"])}
 r = rekey_paths(paths, "U6.D7", "U6.B8")
-check(r == {"U1.E2|U6.B8": ("U1.E2", [(1.0, 2.0)], ["F.Cu", "B.Cu"], ["fine", ""], []),
-            "U1.H1|U6.D7": ("U6.D7", [], ["In1.Cu"], [], [])},
+check(r == {"U1.E2|U6.B8": ("U1.E2", [(1.0, 2.0)], ["F.Cu", "B.Cu"], ["fine", ""], [], []),
+            "U1.H1|U6.D7": ("U6.D7", [], ["In1.Cu"], [], [], [])},
       "rekey: the lines keep their points, layers and widths, from the same end")
 
 app = QApplication.instance() or QApplication([])

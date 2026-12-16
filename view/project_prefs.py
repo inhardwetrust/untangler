@@ -10,11 +10,13 @@
 # be one (hole >= diameter) is refused: the window shows the values back.
 # - Diff pair tolerance: two segments of a pair show coupled while their edges
 #   are no farther apart than the pair's gap + this.
+# - New meander: the amplitude and spacing a segment's meander starts with
+#   (each meander then keeps its own, edited in the Selection tab).
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QVBoxLayout, QWidget
 
-from model.session import (DEFAULT_DP_TOLERANCE, DEFAULT_TRACK_WIDTH, DEFAULT_VIA, TRACK_WIDTH_MAX, TRACK_WIDTH_MIN,
+from model.session import (DEFAULT_DP_TOLERANCE, DEFAULT_TRACK_WIDTH, DEFAULT_TUNE, DEFAULT_VIA, TRACK_WIDTH_MAX, TRACK_WIDTH_MIN,
                            VIA_PARAMS)
 
 
@@ -59,6 +61,17 @@ class ProjectPrefs(QWidget):
         self.dp_tolerance.valueChanged.connect(lambda v: self.changed.emit("dp_tolerance", round(v, 4)))
         df.addRow("Diff pair tolerance", self.dp_tolerance)
         lay.addLayout(df)
+        tb = QGroupBox("New meander (length tuning)")
+        tf = QFormLayout(tb)
+        self.tune = {}
+        for i, (k, label, tip) in enumerate((("amplitude", "Amplitude", "the full height across the segment"),
+                                             ("spacing", "Spacing", "the step between two neighbouring legs"))):
+            s = _spin(DEFAULT_TUNE[i], tip)
+            s.setRange(TRACK_WIDTH_MIN, 50.0)
+            s.valueChanged.connect(lambda v, k=k: self.changed.emit(f"tune_{k}", round(v, 4)))
+            tf.addRow(label, s)
+            self.tune[k] = s
+        lay.addWidget(tb)
         note = QLabel("Kept in the project's untangler/session.toml.")
         note.setStyleSheet("color: #777;")
         note.setWordWrap(True)
@@ -67,7 +80,8 @@ class ProjectPrefs(QWidget):
 
     def set_values(self, session):
         """Show the session's values (no `changed` emitted)."""
-        boxes = [(self.track_width, session.track_width), (self.dp_tolerance, session.dp_tolerance)] + \
+        boxes = [(self.track_width, session.track_width), (self.dp_tolerance, session.dp_tolerance),
+                 (self.tune["amplitude"], session.tune_default[0]), (self.tune["spacing"], session.tune_default[1])] + \
                 [(self.via[k], session.via_default[i]) for i, k in enumerate(VIA_PARAMS)]
         for box, val in boxes:
             box.blockSignals(True)

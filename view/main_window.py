@@ -32,7 +32,8 @@ from kicad.live import LiveError, load_live, open_board_for
 from kicad.schematic import Schematic, SchematicError
 from kicad.pcbfile import load_pcb
 from model.connections import connection_lines, crossing_pairs, crossing_table
-from model.session import DEFAULT_CLASS, VIA_PARAMS, SandboxItem, Session
+from model.meander import meander_added
+from model.session import DEFAULT_CLASS, VIA_PARAMS, SandboxItem, Session, tune_error
 from model.swaps import apply_swaps, final_nets, rekey_paths
 from view.sandbox_view import LINE_DEFAULT, SandboxView
 from model.board import natural_key
@@ -416,9 +417,9 @@ class MainWindow(QMainWindow):
         elif nets:
             self.statusBar().showMessage(f"{len(nets)} nets selected")
 
-    def change_path(self, a, b, points, layers=None, widths=None, vias=None):
+    def change_path(self, a, b, points, layers=None, widths=None, vias=None, tunes=None):
         """A line's points edited in the view (one undo step)."""
-        self.change_paths([(a, b, points, layers, widths, vias)])
+        self.change_paths([(a, b, points, layers, widths, vias, tunes)])
 
     def change_paths(self, edits):
         """Several lines' points / segment layers / width classes at once: one undo step.
@@ -430,13 +431,17 @@ class MainWindow(QMainWindow):
             a, b, points, layers = e[:4]
             widths = e[4] if len(e) > 4 else None
             vias = e[5] if len(e) > 5 else None
+            tunes = e[6] if len(e) > 6 else None
+            if tunes is None:
+                old = self.session.path_tunes(a, b)
+                tunes = old if len(old) == len(points) + 1 else []
             if widths is None:
                 old = self.session.path_widths(a, b)
                 widths = old if len(old) == len(points) + 1 else []
             if vias is None:
                 old = self.session.path_vias(a, b)
                 vias = old if len(old) == len(points) + 2 else []
-            self.session.set_path(a, b, points, layers, widths, vias)
+            self.session.set_path(a, b, points, layers, widths, vias, tunes)
         self._paths_changed()
 
     # ---- properties ----
@@ -497,10 +502,15 @@ class MainWindow(QMainWindow):
             return
         if kinds == {"seg"}:
             layers = [l.seg_layers()[i] for _, l, i in objs]
-            lengths = []
+            lengths, tunes = [], []
             for _, l, i in objs:
                 x0, y0, x1, y1 = l.segments()[i]
-                lengths.append(round(((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5, 4))
+                L = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
+                t = l.seg_tunes()[i]
+                add = meander_added(L, *t) if t else 0.0
+                tunes.append(t)
+                lengths.append(f"{L + add:.3f}" + (f"  (+{add:.3f} meander)" if t and add else
+                                                   "  (meander does not fit)" if t else ""))
             self.props.show_fields(
                 f"{len(objs)} segment{'s' if len(objs) > 1 else ''}",
                 [Field("net", "Net", values=[l.net for _, l, _ in objs]),
@@ -511,7 +521,7 @@ class MainWindow(QMainWindow):
                  Field("width_mm", "Width, mm", "float",
                        [round(self.view.seg_width(l.net, l.seg_widths()[i]), 4) for _, l, i in objs], editable=False),
                  self._width_field([l.net for _, l, _ in objs]),
-                 Field("length", "Length, mm", "float", lengths, editable=False)] + self._net_route_fields(objs))
+                 Field("length", "Length, mm", values=lengths)] + self._tune_fields(tunes) + self._net_route_fields(objs))
             return
         kinds_pt, xs, ys, around, free = [], [], [], [], True
         for _, l, i in objs:
@@ -571,6 +581,7 @@ class MainWindow(QMainWindow):
                 act.triggered.connect(lambda _=False, value=value: self.edit_property("layer", value))
             self._seg_width_menu(menu, [v.lines[v.index[o[1]]].seg_widths()[o[2]] for o in group],
                                  "Width (all of them)")
+            self._tune_menu(menu, [v.lines[v.index[o[1]]].seg_tunes()[o[2]] for o in group])
             if len(gnets) == 1:
                 menu.addSeparator()
                 self._clear_actions(menu, l.net)
@@ -605,6 +616,7 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, value=value: self.set_segment_layer(key, s, value))
         self.view.set_selection([l.net], [("seg", key, s)])     # the width below goes to this segment
         self._seg_width_menu(menu, [l.seg_widths()[s]], "Width")
+        self._tune_menu(menu, [l.seg_tunes()[s]])
         menu.addSeparator()
         self._clear_actions(menu, l.net)
         return menu
@@ -638,6 +650,25 @@ class MainWindow(QMainWindow):
         menu.addAction("Edit via classes...", lambda: self.top_tabs.setCurrentWidget(self.defines))
         return menu
 
+    def _tune_fields(self, tunes):
+        """Meander on / off for the picked segments; its amplitude and spacing when all of them have one."""
+        out = [Field("tune", "Meander", "choice", ["on" if t else "" for t in tunes],
+                     [("", "(none)"), ("on", "meander")])]
+        if tunes and all(tunes):
+            out += [Field("tune_amp", "Amplitude, mm", "float", [t[0] for t in tunes]),
+                    Field("tune_spacing", "Spacing, mm", "float", [t[1] for t in tunes])]
+        return out
+
+    def _tune_menu(self, menu, tunes):
+        """Meander actions for the picked segments (right click)."""
+        a, sp = self.session.tune_default
+        menu.addSection("Length tuning")
+        add = menu.addAction(f"Add meander  (amplitude {a:.2f}, spacing {sp:.2f} mm)",
+                             lambda: self.edit_property("tune", "on"))
+        add.setEnabled(not all(tunes))
+        rm = menu.addAction("Remove meander", lambda: self.edit_property("tune", ""))
+        rm.setEnabled(any(tunes))
+
     def _seg_width_menu(self, menu, current, title):
         """A 'Width' submenu for the picked segments: (net) or a width class; checked when all share it."""
         sub = menu.addMenu(title)
@@ -662,7 +693,8 @@ class MainWindow(QMainWindow):
         lay.setEnabled(any(any(x.seg_layers()) for x in mine))
         lay.setToolTip("every segment of the net without a layer; the points stay")
         clear = menu.addAction(f"Clear net {net}", lambda: self.clear_net(net))
-        clear.setEnabled(any(x.mid or any(x.seg_layers()) or any(x.seg_widths()) or any(x.pt_vias()) for x in mine))
+        clear.setEnabled(any(x.mid or any(x.seg_layers()) or any(x.seg_widths()) or any(x.pt_vias())
+                             or any(x.seg_tunes()) for x in mine))
         clear.setToolTip("all its lines straight again: no points, no layers, no segment widths (as KiCad gives them)")
 
     def clear_net_layers(self, net):
@@ -674,8 +706,9 @@ class MainWindow(QMainWindow):
 
     def clear_net(self, net):
         """Every line of `net` back to KiCad's straight connection: no points, no layers (one undo step)."""
-        edits = [(x.a, x.b, [], [], [], []) for x in self.lines
-                 if x.net == net and (x.mid or any(x.seg_layers()) or any(x.seg_widths()) or any(x.pt_vias()))]
+        edits = [(x.a, x.b, [], [], [], [], []) for x in self.lines
+                 if x.net == net and (x.mid or any(x.seg_layers()) or any(x.seg_widths()) or any(x.pt_vias())
+                                      or any(x.seg_tunes()))]
         if edits:
             self.change_paths(edits)        # picked objects that no longer exist drop out of the selection
             self.statusBar().showMessage(f"{net}: {len(edits)} line{'s' if len(edits) > 1 else ''} straight again")
@@ -781,8 +814,9 @@ class MainWindow(QMainWindow):
         for l in self.lines:
             if l.net != net:
                 continue
-            for (x0, y0, x1, y1), lay in zip(l.segments(), l.seg_layers()):
+            for (x0, y0, x1, y1), lay, t in zip(l.segments(), l.seg_layers(), l.seg_tunes()):
                 d = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
+                d += meander_added(d, *t) if t else 0.0
                 total += d
                 by[lay] = by.get(lay, 0.0) + d
             vias += sum(1 for k in l.point_kinds() if k.endswith("via"))
@@ -844,9 +878,16 @@ class MainWindow(QMainWindow):
             if nets and value:
                 self.set_nets_width_class(nets, value)
             return
-        work = {}                                   # line key -> [line, mid, layers, widths, vias]
+        work = {}                                   # line key -> [line, mid, layers, widths, vias, tunes]
         for kind, l, i in objs:
-            w = work.setdefault(l.key, [l, list(l.mid), l.seg_layers(), l.seg_widths(), l.pt_vias()])
+            w = work.setdefault(l.key, [l, list(l.mid), l.seg_layers(), l.seg_widths(), l.pt_vias(), l.seg_tunes()])
+            if kind == "seg" and name == "tune":
+                w[5][i] = (w[5][i] or self.session.tune_default) if value else None
+            elif kind == "seg" and name in ("tune_amp", "tune_spacing") and w[5][i]:
+                t = list(w[5][i])
+                t[0 if name == "tune_amp" else 1] = float(value)
+                if not tune_error(t):
+                    w[5][i] = tuple(t)
             if kind == "pt" and name == "via":
                 w[4][i] = value or ""
             if kind == "seg" and name == "layer":
@@ -856,8 +897,9 @@ class MainWindow(QMainWindow):
             elif kind == "pt" and name in ("x", "y") and 1 <= i <= len(l.mid):
                 x, y = w[1][i - 1]
                 w[1][i - 1] = (float(value), y) if name == "x" else (x, float(value))
-        edits = [(l.a, l.b, mid, lay, wid, vs) for l, mid, lay, wid, vs in work.values()
-                 if mid != list(l.mid) or lay != l.seg_layers() or wid != l.seg_widths() or vs != l.pt_vias()]
+        edits = [(l.a, l.b, mid, lay, wid, vs, tn) for l, mid, lay, wid, vs, tn in work.values()
+                 if mid != list(l.mid) or lay != l.seg_layers() or wid != l.seg_widths() or vs != l.pt_vias()
+                 or tn != l.seg_tunes()]
         if edits:
             self.change_paths(edits)
 
@@ -1217,6 +1259,15 @@ class MainWindow(QMainWindow):
             self.view.track_width = float(value)
         elif name.startswith("via_"):
             return self.set_via_param(DEFAULT_CLASS, VIA_PARAMS.index(name[4:]), value)
+        elif name in ("tune_amplitude", "tune_spacing"):
+            t = list(self.session.tune_default)
+            t[0 if name == "tune_amplitude" else 1] = float(value)
+            if not tune_error(t):
+                self.session.tune_default = tuple(t)
+            err = self.session.save()
+            self.prefs.set_values(self.session)
+            self.statusBar().showMessage(f"session not saved: {err}" if err else f"new meanders: {name} = {value}")
+            return
         elif name == "dp_tolerance":
             self.session.dp_tolerance = float(value)
             return self._pairs_changed(f"diff pair tolerance {value} mm")

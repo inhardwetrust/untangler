@@ -42,6 +42,8 @@
 #   drill = 0.2
 #   clearance = 0.1
 #
+#   tune_amplitude = 1.0               # (top level) Project: a new meander's amplitude and spacing (mm)
+#   tune_spacing = 0.4
 #   dp_tolerance = 0.05                # (top level) Project: how much farther than its gap a pair still couples
 #   [[diff_pairs]]                     # the Diff pairs tab, in order
 #   name = "DQS0"
@@ -70,6 +72,7 @@
 #   widths = ["", "fine", ""]          # per segment from a: a width class ("" = the net's); absent: all ""
 #   vias = ["", "small", "", ""]       # per point from a (the ends too): a via class ("" = Default);
 #                                      # kept even where the point is no via now; absent: all ""
+#   tunes = [[], [1.0, 0.4], []]       # per segment from a: [] or [amplitude, spacing] mm, a meander
 #
 # A missing or damaged file gives an empty session (the error is kept to be
 # shown); the program must start anyway.
@@ -134,9 +137,18 @@ DEFAULT_TRACK_WIDTH = 0.1          # mm: the draft width (the final widths come 
 TRACK_WIDTH_MIN, TRACK_WIDTH_MAX = 0.01, 5.0
 DEFAULT_VIA = (0.4, 0.25, 0.1)     # mm: diameter (copper), drill (hole), clearance; KiCad's netclass defaults
 VIA_PARAMS = ("diameter", "drill", "clearance")
+DEFAULT_TUNE = (1.0, 0.4)          # mm: a new meander's amplitude (full height), spacing (leg to leg)
 DEFAULT_DP_GAP = 0.1               # mm, edge to edge
 DEFAULT_DP_TOLERANCE = 0.05        # mm
 DEFAULT_CLASS = "Default"          # the width class every net has unless given another; its width: track_width
+
+
+def tune_error(t):
+    """Why (amplitude, spacing) is no meander, or ""."""
+    a, sp = float(t[0]), float(t[1])
+    if not (TRACK_WIDTH_MIN <= a <= 50 and TRACK_WIDTH_MIN <= sp <= 50):
+        return f"amplitude and spacing {TRACK_WIDTH_MIN}..50 mm"
+    return ""
 
 
 def via_error(p):
@@ -161,6 +173,7 @@ class Session:
     via_classes: dict = field(default_factory=dict)      # name -> (diameter, drill, clearance), besides Default
     diff_pairs: list = field(default_factory=list)       # [name, net p, net n, gap mm], in order
     dp_tolerance: float = DEFAULT_DP_TOLERANCE           # mm: coupled while no farther than gap + this
+    tune_default: tuple = DEFAULT_TUNE                   # a new meander's (amplitude, spacing), Project tab
     net_width: dict = field(default_factory=dict)        # net -> width class name (absent: "Default")
     hidden_classes: list = field(default_factory=list)
     layers: list = field(default_factory=list)           # SandboxItem: the Work layers, in order
@@ -276,10 +289,10 @@ class Session:
     def _map_paths(self, idx, f):
         """Every kept per-segment (idx 3: widths) or per-point (idx 4: vias) class through f."""
         for key, v in list(self.paths.items()):
-            v = list((tuple(v) + ([], []))[:5])
+            v = list((tuple(v) + ([], [], []))[:6])
             v[idx] = [f(c) for c in v[idx]]
-            a, pts, lay, wid, vs = v
-            if pts or any(lay) or any(wid) or any(vs):
+            a, pts, lay, wid, vs, tn = v
+            if pts or any(lay) or any(wid) or any(vs) or any(tn):
                 self.paths[key] = tuple(v)
             else:
                 del self.paths[key]
@@ -516,7 +529,7 @@ class Session:
         self.fps.set_visible(ref, visible)
 
     # ---- paths ----
-    def set_path(self, a, b, points, layers=None, widths=None, vias=None):
+    def set_path(self, a, b, points, layers=None, widths=None, vias=None, tunes=None):
         """The points of the line a -> b (listed from a), its segments' layers and width classes, its
         points' via classes; nothing of these = a plain straight line again (nothing kept)."""
         key = "|".join(sorted((a, b)))
@@ -528,10 +541,20 @@ class Session:
         wid += [""] * (n - len(wid))
         vs = [str(x or "") if str(x or "") in self.via_classes else "" for x in (vias or [])][:n + 1]
         vs += [""] * (n + 1 - len(vs))
-        if points or any(lay) or any(wid) or any(vs):
-            self.paths[key] = (a, [(round(float(x), 4), round(float(y), 4)) for x, y in points], lay, wid, vs)
+        tn = [(round(float(t[0]), 4), round(float(t[1]), 4)) if t and not tune_error(t) else None
+              for t in (tunes or [])][:n]
+        tn += [None] * (n - len(tn))
+        if points or any(lay) or any(wid) or any(vs) or any(tn):
+            self.paths[key] = (a, [(round(float(x), 4), round(float(y), 4)) for x, y in points], lay, wid, vs, tn)
         else:
             self.paths.pop(key, None)
+
+    def path_tunes(self, a, b):
+        """The kept segment meanders of the line a -> b, listed from a ([] = none kept)."""
+        v = self.paths.get("|".join(sorted((a, b))))
+        if not v or len(v) < 6:
+            return []
+        return list(v[5]) if v[0] == a else list(reversed(v[5]))
 
     def path_vias(self, a, b):
         """The kept point via classes of the line a -> b, listed from a ([] = none kept)."""
@@ -548,8 +571,8 @@ class Session:
         return list(v[3]) if v[0] == a else list(reversed(v[3]))
 
     def paths_copy(self):
-        return {k: (v[0], list(v[1]), list(v[2]), list(v[3]) if len(v) > 3 else [], list(v[4]) if len(v) > 4 else [])
-                for k, v in self.paths.items()}
+        return {k: (v[0], list(v[1]), list(v[2]), list(v[3]) if len(v) > 3 else [], list(v[4]) if len(v) > 4 else [],
+                    list(v[5]) if len(v) > 5 else []) for k, v in self.paths.items()}
 
     # ---- file ----
     @staticmethod
@@ -595,6 +618,8 @@ class Session:
                 vp = tuple(float(it[k]) for k in VIA_PARAMS)
                 if name and name != DEFAULT_CLASS and not via_error(vp):
                     s.via_classes[name] = vp
+            td = (float(d.get("tune_amplitude", DEFAULT_TUNE[0])), float(d.get("tune_spacing", DEFAULT_TUNE[1])))
+            s.tune_default = td if not tune_error(td) else DEFAULT_TUNE
             tol = float(d.get("dp_tolerance", DEFAULT_DP_TOLERANCE))
             s.dp_tolerance = tol if 0 <= tol <= TRACK_WIDTH_MAX else DEFAULT_DP_TOLERANCE
             for it in d.get("diff_pairs", []):
@@ -610,7 +635,9 @@ class Session:
             for it in d.get("paths", []):
                 s.set_path(str(it["a"]), str(it["b"]), [(float(x), float(y)) for x, y in it.get("points", [])],
                            [str(x) for x in it.get("layers", [])], [str(x) for x in it.get("widths", [])],
-                           [str(x) for x in it.get("vias", [])])
+                           [str(x) for x in it.get("vias", [])],
+                           [tuple(float(v) for v in x) if isinstance(x, list) and len(x) == 2 else None
+                            for x in it.get("tunes", [])])
         except (OSError, ValueError, KeyError, TypeError) as error:     # TOMLDecodeError is a ValueError
             return cls(path=path, error=f"{path}: {error}")
         return s
@@ -621,7 +648,8 @@ class Session:
         out = [f"version = {FORMAT_VERSION}", f"margin = {self.margin!r}", f"track_width = {self.track_width!r}",
                "hidden_classes = [" + ", ".join(q(c) for c in self.hidden_classes) + "]"] + \
               [f"via_{k} = {self.via_default[i]!r}" for i, k in enumerate(VIA_PARAMS)] + \
-              [f"dp_tolerance = {self.dp_tolerance!r}"] + \
+              [f"dp_tolerance = {self.dp_tolerance!r}", f"tune_amplitude = {self.tune_default[0]!r}",
+               f"tune_spacing = {self.tune_default[1]!r}"] + \
               (["layers_set = true"] if self.layers_set else []) + [""]
         for it in self.sandbox:
             out += ["[[sandbox]]", f"ref = {q(it.ref)}", f"visible = {b(it.visible)}", ""]
@@ -647,13 +675,15 @@ class Session:
             x, y = key.split(",")
             out += ["[[suppressed_vias]]", f"x = {x}", f"y = {y}", f"net = {q(self.suppressed_vias[key])}", ""]
         for key in sorted(self.paths):
-            a, pts, lay, wid, vs = (tuple(self.paths[key]) + ([], []))[:5]
+            a, pts, lay, wid, vs, tn = (tuple(self.paths[key]) + ([], [], []))[:6]
             other = key.split("|")[1] if key.split("|")[0] == a else key.split("|")[0]
             out += ["[[paths]]", f"a = {q(a)}", f"b = {q(other)}",
                     "points = [" + ", ".join(f"[{x!r}, {y!r}]" for x, y in pts) + "]"] + \
                    (["layers = [" + ", ".join(q(x) for x in lay) + "]"] if any(lay) else []) + \
                    (["widths = [" + ", ".join(q(x) for x in wid) + "]"] if any(wid) else []) + \
-                   (["vias = [" + ", ".join(q(x) for x in vs) + "]"] if any(vs) else []) + [""]
+                   (["vias = [" + ", ".join(q(x) for x in vs) + "]"] if any(vs) else []) + \
+                   (["tunes = [" + ", ".join(f"[{t[0]!r}, {t[1]!r}]" if t else "[]" for t in tn) + "]"]
+                    if any(tn) else []) + [""]
         return "\n".join(out)
 
     def save(self):

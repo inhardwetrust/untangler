@@ -52,7 +52,8 @@ draft lines, dumb swaps, and pushing the result back to KiCad.
   `checks/check_vias.py` (suppressing KiCad vias),
   `checks/check_widths.py` (width classes: Defines tab, net classes, track widths),
   `checks/check_via_classes.py` (via classes: Default in Project, Defines, a point's via, real size),
-  `checks/check_pairs.py` (diff pairs: tab, coupling zigzags, partner highlight)
+  `checks/check_pairs.py` (diff pairs: tab, coupling zigzags, partner highlight),
+  `checks/check_tunes.py` (length tuning: meander model, a segment's meander, length delta)
   (offscreen; with --keep it saves two screenshots).
 - `model/` plain data, no Qt, no kipy: `board.py`, `connections.py`
   (MST lines, crossings), `session.py`.

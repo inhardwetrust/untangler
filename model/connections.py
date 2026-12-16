@@ -41,6 +41,7 @@ class Line:
     mid: list = field(default_factory=list)      # [(x, y), ...] from a to b
     layers: list = field(default_factory=list)   # per segment, from a: a layer name or "" (none)
     widths: list = field(default_factory=list)   # per segment, from a: a width class or "" (the net's)
+    tunes: list = field(default_factory=list)    # per segment, from a: None or (amplitude, spacing) mm: a meander
     vias: list = field(default_factory=list)     # per point of points(): a via class or "" (Default); kept
                                                  # whether or not the point is a via now
     a_layers: tuple = ()     # the copper layers of pad a / pad b
@@ -64,6 +65,12 @@ class Line:
         n = len(self.mid) + 1
         out = [str(x or "") for x in self.widths[:n]]
         return out + [""] * (n - len(out))
+
+    def seg_tunes(self):
+        """One entry per segment: None or (amplitude, spacing)."""
+        n = len(self.mid) + 1
+        out = [tuple(x) if x else None for x in self.tunes[:n]]
+        return out + [None] * (n - len(out))
 
     def pt_vias(self):
         """One entry per point of points() ("" = the Default via class)."""
@@ -140,13 +147,15 @@ def connection_lines(board, refs, nets=None, paths=None):
             line = Line(net, nc, a.x, a.y, b.x, b.y, f"{a.ref}.{a.number}", f"{b.ref}.{b.number}",
                         a_layers=tuple(a.layers), b_layers=tuple(b.layers))
             if paths and line.key in paths:
-                start, pts, lay, wid, vs = (tuple(paths[line.key]) + ([], [], []))[:5]
+                start, pts, lay, wid, vs, tn = (tuple(paths[line.key]) + ([], [], [], []))[:6]
                 fwd = start == line.a
                 line.mid = [tuple(p) for p in (pts if fwd else reversed(pts))]
                 line.layers = list(lay if fwd else reversed(lay))
                 line.widths = list(wid if fwd else reversed(wid))
                 line.vias = list(vs if fwd else reversed(vs))
+                line.tunes = list(tn if fwd else reversed(tn))
             line.layers = line.seg_layers()
+            line.tunes = line.seg_tunes()
             line.widths = line.seg_widths()
             line.vias = line.pt_vias()
             lines.append(line)
@@ -170,6 +179,28 @@ def join_values(values, n_mid, i):
     """A per-segment list after remove_point(i): segments i and i+1 one (the first's value, else the second's)."""
     v = list(values) + [""] * (n_mid + 1 - len(values))
     return v[:i] + [v[i] or v[i + 1]] + v[i + 2:]
+
+
+def tunes_split(values, n_mid, s):
+    """Tunes after insert_point(s): both halves keep segment s's meander."""
+    v = list(values) + [None] * (n_mid + 1 - len(values))
+    return v[:s] + [v[s]] + v[s:]
+
+
+def tunes_join(values, n_mid, i):
+    """Tunes after remove_point(i): the first's meander, else the second's."""
+    v = list(values) + [None] * (n_mid + 1 - len(values))
+    return v[:i] + [v[i] or v[i + 1]] + v[i + 2:]
+
+
+def tunes_after_segment_move(values, s, n_mid):
+    """Tunes after a segment move: the short new pieces at the pads get none; the moved segment keeps its."""
+    v = list(values) + [None] * (n_mid + 1 - len(values))
+    if s + 1 > n_mid:                       # a new point before pad b: the new piece is after segment s
+        v.insert(s + 1, None)
+    if s < 1:                               # a new point after pad a: the new piece is first
+        v.insert(0, None)
+    return v
 
 
 # per-point lists (one entry per point of points(), the ends too)
