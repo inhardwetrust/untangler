@@ -7,7 +7,7 @@
 #   version = 1
 #   margin = 2.0                       # mm of existing copper around the sandbox parts
 #   hidden_classes = ["Default"]       # netclasses whose lines are not drawn
-#   track_width = 0.1                  # project preference: a segment's width (mm) once it has a layer
+#   track_width = 0.1                  # project preference: the "Default" width class (mm)
 #
 #   [[sandbox]]                        # footprints in the sandbox
 #   ref = "U1"
@@ -28,6 +28,14 @@
 #   visible = true
 #   virtual = false                    # true: exists only in the untangler
 #   color = [120, 120, 220]            # virtual layers only: their color
+#
+#   [[width_classes]]                  # Defines: track width classes besides "Default", in order
+#   name = "fine"
+#   width = 0.08                       # mm
+#
+#   [[net_width_class]]                # a net's width class (absent: "Default")
+#   net = "/DDR3_DQ8"
+#   class = "fine"
 #
 #   [[swaps]]                          # local schematic swaps, in order, not yet in KiCad
 #   a = "U6.B8"                        # the nets of pads a and b exchanged
@@ -105,6 +113,7 @@ class Folder:
 
 DEFAULT_TRACK_WIDTH = 0.1          # mm: the draft width (the final widths come later, in KiCad)
 TRACK_WIDTH_MIN, TRACK_WIDTH_MAX = 0.01, 5.0
+DEFAULT_CLASS = "Default"          # the width class every net has unless given another; its width: track_width
 
 
 @dataclass
@@ -113,7 +122,9 @@ class Session:
     nets: list = field(default_factory=list)             # SandboxItem (net names, with their folder)
     net_folders: list = field(default_factory=list)      # SandboxItem (folder names), in order
     margin: float = 2.0
-    track_width: float = DEFAULT_TRACK_WIDTH             # mm: a segment with a layer is drawn this wide
+    track_width: float = DEFAULT_TRACK_WIDTH             # mm: the "Default" width class
+    width_classes: dict = field(default_factory=dict)    # name -> mm, besides "Default", in order
+    net_width: dict = field(default_factory=dict)        # net -> width class name (absent: "Default")
     hidden_classes: list = field(default_factory=list)
     layers: list = field(default_factory=list)           # SandboxItem: the Work layers, in order
     layers_set: bool = False                             # False: not chosen yet (the window puts copper in)
@@ -179,6 +190,78 @@ class Session:
         return [n.ref for n in self.nets if n.visible and n.folder not in hidden]
 
     # ---- work layers ----
+    # ---- width classes (Defines) ----
+    def width_class_names(self):
+        return [DEFAULT_CLASS] + list(self.width_classes)
+
+    def class_width(self, name):
+        return self.track_width if name == DEFAULT_CLASS else self.width_classes.get(name, self.track_width)
+
+    def width_class_of(self, net):
+        return self.net_width.get(net, DEFAULT_CLASS)
+
+    def width_of(self, net):
+        """mm: the net's track width (its width class's)."""
+        return self.class_width(self.width_class_of(net))
+
+    def _class_name_error(self, name, old=None):
+        if not name:
+            return "empty name"
+        if name == DEFAULT_CLASS or (name in self.width_classes and name != old):
+            return f"'{name}' exists"
+        return ""
+
+    def add_width_class(self, name=None, width=None):
+        """A new class (a free name "W1", "W2"... when none given). (name, error)."""
+        if name is None:
+            n = 1
+            while f"W{n}" in self.width_classes:
+                n += 1
+            name = f"W{n}"
+        name = name.strip()
+        err = self._class_name_error(name)
+        if err:
+            return "", err
+        self.width_classes[name] = self.track_width if width is None else float(width)
+        return name, ""
+
+    def remove_width_class(self, name):
+        """Its nets go back to Default; Default itself stays."""
+        if name in self.width_classes:
+            del self.width_classes[name]
+            self.net_width = {n: c for n, c in self.net_width.items() if c != name}
+
+    def rename_width_class(self, old, new):
+        new = new.strip()
+        if old not in self.width_classes:
+            return "no such class" if old != DEFAULT_CLASS else "Default keeps its name"
+        if new == old:
+            return ""
+        err = self._class_name_error(new, old)
+        if err:
+            return err
+        self.width_classes = {(new if k == old else k): v for k, v in self.width_classes.items()}
+        self.net_width = {n: (new if c == old else c) for n, c in self.net_width.items()}
+        return ""
+
+    def set_class_width(self, name, width):
+        if not TRACK_WIDTH_MIN <= width <= TRACK_WIDTH_MAX:
+            return f"width {TRACK_WIDTH_MIN}..{TRACK_WIDTH_MAX} mm"
+        if name == DEFAULT_CLASS:
+            self.track_width = float(width)
+        elif name in self.width_classes:
+            self.width_classes[name] = float(width)
+        else:
+            return "no such class"
+        return ""
+
+    def set_net_width_class(self, nets, name):
+        for n in nets:
+            if name == DEFAULT_CLASS or name not in self.width_classes:
+                self.net_width.pop(n, None)
+            else:
+                self.net_width[n] = name
+
     def layer_names(self):
         return [l.ref for l in self.layers]
 
@@ -323,6 +406,13 @@ class Session:
                 if virtual and color is None:
                     color = VIRTUAL_COLORS[0]
                 s.layers.append(SandboxItem(str(it["name"]), bool(it.get("visible", True)), "", virtual, color))
+            for it in d.get("width_classes", []):
+                name, wd = str(it["name"]).strip(), float(it["width"])
+                if name and name != DEFAULT_CLASS and TRACK_WIDTH_MIN <= wd <= TRACK_WIDTH_MAX:
+                    s.width_classes[name] = wd
+            for it in d.get("net_width_class", []):
+                if str(it["class"]) in s.width_classes:
+                    s.net_width[str(it["net"])] = str(it["class"])
             s.swaps = [(str(it["a"]), str(it["b"])) for it in d.get("swaps", [])]
             s.suppressed_vias = {f"{float(it['x']):.4f},{float(it['y']):.4f}": str(it.get("net", ""))
                                  for it in d.get("suppressed_vias", [])}
@@ -349,6 +439,10 @@ class Session:
         for it in self.layers:
             out += ["[[layers]]", f"name = {q(it.ref)}", f"visible = {b(it.visible)}", f"virtual = {b(it.virtual)}"] + \
                    ([f"color = [{', '.join(str(int(c)) for c in it.color)}]"] if it.virtual and it.color else []) + [""]
+        for name, wd in self.width_classes.items():
+            out += ["[[width_classes]]", f"name = {q(name)}", f"width = {wd!r}", ""]
+        for net in sorted(self.net_width):
+            out += ["[[net_width_class]]", f"net = {q(net)}", f"class = {q(self.net_width[net])}", ""]
         for a, b2 in self.swaps:
             out += ["[[swaps]]", f"a = {q(a)}", f"b = {q(b2)}", ""]
         for key in sorted(self.suppressed_vias):

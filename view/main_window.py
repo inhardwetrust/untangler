@@ -32,12 +32,13 @@ from kicad.live import LiveError, load_live, open_board_for
 from kicad.schematic import Schematic, SchematicError
 from kicad.pcbfile import load_pcb
 from model.connections import connection_lines, crossing_pairs, crossing_table
-from model.session import SandboxItem, Session
+from model.session import DEFAULT_CLASS, SandboxItem, Session
 from model.swaps import apply_swaps, final_nets, rekey_paths
 from view.sandbox_view import LINE_DEFAULT, SandboxView
 from model.board import natural_key
 from view.layers_panel import LayersPanel
 from view.section import Section
+from view.defines_tab import DefinesTab
 from view.project_prefs import ProjectPrefs
 from view.properties import MIXED as MIXED_NETS, Field, PropertiesPanel
 from view.scope_tree import swatch_icon, Entry, FolderPicker
@@ -117,6 +118,12 @@ class MainWindow(QMainWindow):
         self.top_tabs.setDocumentMode(True)
         self.top_tabs.addTab(self.props, "Selection")
         self.top_tabs.addTab(self.prefs, "Project")
+        self.defines = DefinesTab()
+        self.defines.width_edited.connect(self.set_class_width)
+        self.defines.renamed.connect(self.rename_width_class)
+        self.defines.add_requested.connect(self.add_width_class)
+        self.defines.remove_requested.connect(self.remove_width_classes)
+        self.top_tabs.addTab(self.defines, "Defines")
         self.top_tabs.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
         self.scope.tree.setHeaderLabels(["Name", ""])
         self.netpick.tree.setHeaderLabels(["Name", ""])
@@ -145,6 +152,7 @@ class MainWindow(QMainWindow):
         lp.visibility_requested.connect(self.set_layer_visible)
         lp.reorder_requested.connect(self.move_layers)
         lp.menu_hook = self._layer_menu
+        self.netpick.menu_hook = self._net_menu
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.addWidget(left)
         self.splitter.addWidget(self.view)
@@ -452,6 +460,7 @@ class MainWindow(QMainWindow):
                  Field("ends", "From / to", values=["\n".join(self.line_ends(l) for l in lines)] if len(nets) == 1
                        else [MIXED_NETS]),
                  Field("class", "Class", values=[self.board.netclass_of(n) if self.board else "" for n in nets]),
+                 self._width_field(nets),
                  Field("points", "Points", values=[sum(len(l.mid) for l in lines)] if len(nets) > 1 else
                        [sum(len(l.mid) for l in lines)])] + route)
             return
@@ -472,6 +481,7 @@ class MainWindow(QMainWindow):
                 [Field("net", "Net", values=[l.net for _, l, _ in objs]),
                  Field("ends", "From / to", values=[self.line_ends(l) for _, l, _ in objs]),
                  Field("layer", "Layer", "choice", layers, self.layer_choices(layers)),
+                 self._width_field([l.net for _, l, _ in objs]),
                  Field("length", "Length, mm", "float", lengths, editable=False)] + self._net_route_fields(objs))
             return
         kinds_pt, xs, ys, around, free = [], [], [], [], True
@@ -704,6 +714,11 @@ class MainWindow(QMainWindow):
             return " · ".join(f"{k or '(none)'} {100 * v / total:.0f}%" for k, v in items if total)
         return " · ".join(f"{k or '(none)'} {v:.2f}" for k, v in items)
 
+    def _width_field(self, nets):
+        ses = self.session
+        return Field("width_class", "Width class", "choice", [ses.width_class_of(n) for n in nets],
+                     [(n, f"{n}   {ses.class_width(n):.3f} mm") for n in ses.width_class_names()])
+
     def _net_route_fields(self, objs):
         """Length by layer and vias of the nets the picked objects are on (mixed when they differ)."""
         st = {}
@@ -740,6 +755,11 @@ class MainWindow(QMainWindow):
     def edit_property(self, name, value):
         """A Properties field changed: the value goes to every selected object (one undo step)."""
         objs = self._selected_objects()
+        if name == "width_class":                   # a net property: the nets of what is picked
+            nets = list(dict.fromkeys([l.net for _, l, _ in objs])) if objs else sorted(self.view.selected)
+            if nets and value:
+                self.set_nets_width_class(nets, value)
+            return
         work = {}                                   # line key -> [line, mid, layers]
         for kind, l, i in objs:
             w = work.setdefault(l.key, [l, list(l.mid), l.seg_layers()])
@@ -1003,7 +1023,9 @@ class MainWindow(QMainWindow):
         self.view.shown_layers = set(ses.layers_shown())
         self.view.suppressed_vias = set(ses.suppressed_vias)
         self.view.track_width = ses.track_width
+        self.view.width_of = ses.width_of
         self.prefs.set_values(ses)
+        self._fill_defines()
         self.view.layer_order = [x.ref for x in ses.layers]
         if board:
             self.view.build(board, self._refs(), self.lines, ses.margin)
@@ -1055,8 +1077,11 @@ class MainWindow(QMainWindow):
         def net_entry(n):
             nc = board.netclass_of(n) if board else ""
             col = board.color_of(n) if board else None
-            return Entry(n, n, color=col, dim=n not in pads_in, missing=bool(board) and n not in pads_all,
-                         tooltip=f"{nc}; pads: {pads_in.get(n, 0)} on sandbox parts, {pads_all.get(n, 0)} on the board")
+            wc = ses.width_class_of(n)
+            text = n if wc == DEFAULT_CLASS else f"{n}   [{wc} {ses.class_width(wc):.3f}]"
+            return Entry(n, text, color=col, dim=n not in pads_in, missing=bool(board) and n not in pads_all,
+                         tooltip=f"{nc}; width class {wc} ({ses.class_width(wc):.3f} mm); "
+                                 f"pads: {pads_in.get(n, 0)} on sandbox parts, {pads_all.get(n, 0)} on the board")
         folder = ses.net_folder
         self._fill_layers()
         self.netpick.fill([(net_entry(i.ref), i.visible, i.folder) for i in ses.nets],
@@ -1097,9 +1122,74 @@ class MainWindow(QMainWindow):
         if name == "track_width":
             self.session.track_width = float(value)
             self.view.track_width = float(value)
-            self.view.set_lines(self.view.lines)
+        self._widths_changed(f"{name} = {value}")
+
+    # ---- width classes (Defines tab, Nets menu, Selection tab) ----
+    def _fill_defines(self):
+        ses = self.session
+        uses = {}
+        for c in ses.net_width.values():
+            uses[c] = uses.get(c, 0) + 1
+        self.defines.set_classes([(n, ses.class_width(n)) for n in ses.width_class_names()], uses)
+
+    def _widths_changed(self, message="", error=""):
+        """After any width class change: saved, the tables and the drawing follow."""
         err = self.session.save()
-        self.statusBar().showMessage(f"session not saved: {err}" if err else f"{name} = {value}")
+        self.prefs.set_values(self.session)
+        self._fill_defines()
+        self.view.track_width = self.session.track_width
+        self.view.width_of = self.session.width_of
+        self.view.set_lines(self.view.lines)
+        keep = self.netpick.selected_keys()
+        self._fill_pickers()
+        self.netpick.select_keys(keep)              # the Nets selection stays
+        self.update_props()
+        msg = f"session not saved: {err}" if err else error or message
+        if msg:
+            self.statusBar().showMessage(msg)
+
+    def set_class_width(self, name, width):
+        err = self.session.set_class_width(name, width)
+        self._widths_changed(f"{name}: {width} mm", f"width not changed: {err}" if err else "")
+
+    def rename_width_class(self, old, new):
+        err = self.session.rename_width_class(old, new)
+        self._widths_changed(f"{old} -> {new.strip()}", f"not renamed: {err}" if err else "")
+
+    def add_width_class(self):
+        name, err = self.session.add_width_class()
+        self._widths_changed(f"width class {name} added", err)
+
+    def remove_width_classes(self, names):
+        for n in names:
+            self.session.remove_width_class(n)
+        self._widths_changed(f"removed: {', '.join(names)} (their nets: Default)")
+
+    def set_nets_width_class(self, nets, name):
+        self.session.set_net_width_class(nets, name)
+        self._widths_changed(f"{len(nets)} net{'s' if len(nets) != 1 else ''}: width class {name}")
+
+    def width_class_menu(self, menu, nets):
+        """'Width class' submenu for nets (checked: the class all of them have)."""
+        if not nets:
+            return
+        ses = self.session
+        have = {ses.width_class_of(n) for n in nets}
+        sub = menu.addMenu(f"Width class ({len(nets)} net{'s' if len(nets) != 1 else ''})")
+        for name in ses.width_class_names():
+            a = sub.addAction(f"{name}   {ses.class_width(name):.3f} mm",
+                              lambda name=name: self.set_nets_width_class(list(nets), name))
+            a.setCheckable(True)
+            a.setChecked(have == {name})
+        sub.addSeparator()
+        sub.addAction("Edit width classes...", lambda: self.top_tabs.setCurrentWidget(self.defines))
+
+    def _net_menu(self, menu, kind, key, inside):
+        """Extra actions of the Nets picker: the width class of the selected nets."""
+        if kind in ("item", "folder"):
+            nets = self.netpick.selected_keys() or ([key] if kind == "item" else [])
+            menu.addSeparator()
+            self.width_class_menu(menu, nets)
 
     def _layers_changed(self):
         err = self.session.save()

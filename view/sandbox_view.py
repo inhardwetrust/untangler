@@ -167,6 +167,7 @@ class SandboxView(QGraphicsView):
         self.objects = set()            # ("seg" | "pt", line key, index) of the selected nets' lines
         self.layer_colors = {}          # layer name -> (r, g, b): the track of a segment on it
         self.track_width = 0.1          # mm: a segment with a layer is drawn as a track this wide
+        self.width_of = None            # f(net) -> mm: the net's width class; None: track_width for all
         self.shown_layers = None        # layers whose outlines are drawn (Work layers, eye open); None = all
         self.layer_order = []           # Work layers, top of the list first: how segments stack
         self.index = {}                 # line key -> line index
@@ -427,7 +428,7 @@ class SandboxView(QGraphicsView):
             zs = z + self.layer_rank(lay)
             if lay:                                     # the track: real width in mm, the layer's color, under the line
                 o = QGraphicsLineItem(x0, y0, x1, y1)
-                o.setPen(self._pen(self.layer_colors.get(lay, (160, 160, 160)), TRACK_ALPHA, self.track_width))
+                o.setPen(self._pen(self.layer_colors.get(lay, (160, 160, 160)), TRACK_ALPHA, self.net_width(l.net)))
                 o.setZValue(zs - 0.005)
                 out.append(o)
             item = QGraphicsLineItem(x0, y0, x1, y1)
@@ -465,6 +466,10 @@ class SandboxView(QGraphicsView):
             it.setBrush(Qt.NoBrush); it.setZValue(z)
             out.append(it)
         return out
+
+    def net_width(self, net):
+        """mm: the track width of a net's segments with a layer."""
+        return self.width_of(net) if self.width_of else self.track_width
 
     def layer_shown(self, lay):
         """A segment on `lay` is drawn: no layer, or a layer in Work layers with the eye open."""
@@ -632,8 +637,8 @@ class SandboxView(QGraphicsView):
         if not self.show_lines:
             return None
         best, bd = None, PICK_PX + 1e-9
-        wide = max(0.0, self.track_width * self.transform().m11() / 2 - PICK_PX)   # a wide track: all of it
         for k, l in enumerate(self.lines):
+            wide = max(0.0, self.net_width(l.net) * self.transform().m11() / 2 - PICK_PX)   # a wide track: all of it
             pts = [self._px(*p) for p in l.points()]
             layers = l.seg_layers()
             for s in range(len(pts) - 1):

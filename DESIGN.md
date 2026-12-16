@@ -106,10 +106,21 @@ Two parts, a splitter:
     A via gets a ring. A new point splits a
     segment (both halves keep the layer); a removed point joins two (the
     first's layer, else the second's). Kept in `[[paths]]` as `layers`.
-  - **Top widget: two tabs.** "Selection" (the Properties of what is
-    picked) and "Project": the project's preferences, kept in
-    `session.toml` (`track_width = 0.1`, the default track width, mm). The
-    tab shown is kept in ui.json.
+  - **Top widget: three tabs.** "Selection" (the Properties of what is
+    picked), "Project": the project's preferences, kept in `session.toml`
+    (`track_width = 0.1`, the default track width, mm), and "Defines":
+    named definitions in sections. The tab shown is kept in ui.json.
+  - **Width classes** (Defines, section "Track widths"): a table Name /
+    Width / Nets. "Default" is always first: fixed name, never removed,
+    its width is the Project default (edited from either tab). Add gives
+    "W1", "W2"... at the default width; names and widths are edited in
+    place (a taken / empty name or a bad width is refused); Remove sends
+    the class's nets back to Default. A net's class: Nets widget, right
+    click "Width class" (all selected nets), or the Selection tab's "Width
+    class" (a net, or the nets of the picked segments / points). A net with
+    a class shows it in its Nets row ("[fine 0.080]"). A net's segments
+    with a layer are drawn at its class's width. Kept in session.toml as
+    `[[width_classes]]` and `[[net_width_class]]`. Not on the undo stack.
   - **Selection of objects.** A click on a point or a segment picks it (and
     its net; where several points lie in one place, an end of the picked
     segment, or a picked point, wins; the segment's pick then goes, so a
