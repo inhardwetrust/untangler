@@ -131,7 +131,8 @@ Two parts, a splitter:
     ("Meander" (none) / meander; with all picked segments tuned: Amplitude,
     Spacing editable) or the segment menu (Add meander / Remove meander);
     a new one takes the Project tab's "New meander" values. "Length, mm"
-    shows the tuned length and the delta ("21.216  (+13.600 meander)");
+    shows the tuned length and the delta ("21.216  (+13.600 mm)"; several
+    segments: "Length (sum)", their sum and what their meanders add);
     net length / by layer include it. Drawn as the meander polyline (track,
     net line, pick highlight), picked anywhere within its band. It travels
     like the width: a new point gives both halves the meander, a removed

@@ -502,15 +502,19 @@ class MainWindow(QMainWindow):
             return
         if kinds == {"seg"}:
             layers = [l.seg_layers()[i] for _, l, i in objs]
-            lengths, tunes = [], []
+            total, added, tunes, unfit = 0.0, 0.0, [], 0
             for _, l, i in objs:
                 x0, y0, x1, y1 = l.segments()[i]
                 L = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
                 t = l.seg_tunes()[i]
                 add = meander_added(L, *t) if t else 0.0
+                unfit += 1 if t and not add else 0
                 tunes.append(t)
-                lengths.append(f"{L + add:.3f}" + (f"  (+{add:.3f} meander)" if t and add else
-                                                   "  (meander does not fit)" if t else ""))
+                total, added = total + L + add, added + add
+            # one segment: its length; several: their sum; in brackets what the meanders add to the straight
+            lengths = [f"{total:.3f}  (+{added:.3f} mm)" + (f", {unfit} meander{'s' if unfit > 1 else ''} "
+                                                            "do not fit" if unfit > 1 else ", meander does not fit"
+                                                            if unfit else "")]
             self.props.show_fields(
                 f"{len(objs)} segment{'s' if len(objs) > 1 else ''}",
                 [Field("net", "Net", values=[l.net for _, l, _ in objs]),
@@ -521,7 +525,7 @@ class MainWindow(QMainWindow):
                  Field("width_mm", "Width, mm", "float",
                        [round(self.view.seg_width(l.net, l.seg_widths()[i]), 4) for _, l, i in objs], editable=False),
                  self._width_field([l.net for _, l, _ in objs]),
-                 Field("length", "Length, mm", values=lengths)] + self._tune_fields(tunes) + self._net_route_fields(objs))
+                 Field("length", "Length, mm" if len(objs) == 1 else "Length (sum), mm", values=lengths)] + self._tune_fields(tunes) + self._net_route_fields(objs))
             return
         kinds_pt, xs, ys, around, free = [], [], [], [], True
         for _, l, i in objs:

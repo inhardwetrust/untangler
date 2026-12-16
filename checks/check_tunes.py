@@ -64,11 +64,19 @@ check(w.session.tune_default == (0.8, 0.5), "Project: new meander 0.8 / 0.5")
 
 # on through Properties
 v.set_selection(["/DDR3_DQ8"], [("seg", key, 1)]); w.update_props(); app.processEvents()
-check(P.widgets["tune"].currentText() == "(none)" and P.widgets["length"].text() == "10.000", "segment: no meander, 10.000")
+check(P.widgets["tune"].currentText() == "(none)" and P.widgets["length"].text() == "10.000  (+0.000 mm)",
+      f"segment: no meander {P.widgets['length'].text()}")
 c = P.widgets["tune"]; i = c.findData("on"); c.setCurrentIndex(i); c.activated.emit(i); app.processEvents()
 n = meander_steps(10, 0.5)
 check(line().seg_tunes() == [None, (0.8, 0.5), None], f"meander on with the defaults {line().seg_tunes()}")
-check(P.widgets["length"].text() == f"{10 + n * 0.8:.3f}  (+{n * 0.8:.3f} meander)", f"Length + delta: {P.widgets['length'].text()}")
+check(P.widgets["length"].text() == f"{10 + n * 0.8:.3f}  (+{n * 0.8:.3f} mm)", f"Length + delta: {P.widgets['length'].text()}")
+# several segments: the sum and what the meanders add
+segs = line().segments()
+straight = sum(((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5 for x0, y0, x1, y1 in segs)
+v.set_selection(["/DDR3_DQ8"], [("seg", key, 0), ("seg", key, 1), ("seg", key, 2)]); w.update_props(); app.processEvents()
+check(P.widgets["length"].text() == f"{straight + n * 0.8:.3f}  (+{n * 0.8:.3f} mm)",
+      f"3 segments: the sum (+ the meanders) {P.widgets['length'].text()}")
+v.set_selection(["/DDR3_DQ8"], [("seg", key, 1)]); w.update_props(); app.processEvents()
 check(abs(w.net_stats("/DDR3_DQ8")[0] - base - n * 0.8) < 1e-6, "net length includes it")
 k = v.index[key]
 paths = [it for it in v.line_items[k].items if isinstance(it, QGraphicsPathItem) and it.data(0) != "via ring"]
