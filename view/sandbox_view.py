@@ -16,7 +16,9 @@
 # A segment with a layer is drawn as a track: the layer's color
 # (`layer_colors`), real width in mm (`track_width`, the project's default;
 # it scales with the zoom like KiCad's tracks), the thin net-colored line
-# over it; a point that is a via (see connections.py) gets a ring.
+# over it while the track is NET_LINE_PX wide on screen or more (zoomed
+# out further: the layer's color alone; a picked net keeps its line); a
+# point that is a via (see connections.py) gets a ring.
 #
 # Mouse:
 # - wheel zooms at the cursor; middle or right drag pans; F / Home fits;
@@ -68,6 +70,7 @@ THROUGH_PAD = (227, 183, 46)            # a pad on every copper layer, in copper
 TRACK_ALPHA = 200                       # a segment with a layer: its track, in the layer's color
 VIA_DEFAULT = (0.4, 0.25, 0.1)          # mm: diameter, drill, clearance when no via_params is given
 CLEARANCE_RGB = (200, 200, 200)         # the clearance circle around a via point
+NET_LINE_PX = 5                         # a track narrower than this on screen: no net-colored center line
 COUPLED_RGB, COUPLED_ALPHA = (255, 255, 255), 150   # the zigzag between two coupled segments of a pair
 PICK_PX = 5                             # how close (pixels) a click must be to a line or a point
 HANDLE_PX = 4                           # half size of a point's square
@@ -344,6 +347,7 @@ class SandboxView(QGraphicsView):
         s = self.transform().m11()
         for t, kind, tall, p in self.pad_texts:
             t.setVisible(self.show_pad_text and tall * s >= PAD_TEXT_PX and id(p) not in self.hidden_pads)
+        self.update_center_lines()                      # the same zoom changes call this
 
     def set_pad_text_visible(self, on):
         self.show_pad_text = bool(on)
@@ -498,6 +502,9 @@ class SandboxView(QGraphicsView):
                 out.append(o)
             item = QGraphicsLineItem(x0, y0, x1, y1)
             item.setPen(pen); item.setZValue(zs)
+            if lay and not sel:                         # the net's thin line over a track: by zoom
+                item.setData(0, "center")
+                item.setData(1, self.seg_width(l.net, widths[s]))
             out.append(item)
             if ("seg", l.key, s) in self.objects:       # picked: a yellow line on top
                 h = QGraphicsLineItem(x0, y0, x1, y1)
@@ -506,10 +513,25 @@ class SandboxView(QGraphicsView):
         for idx, ((x, y), kind) in enumerate(zip(l.points(), l.point_kinds())):
             if kind.endswith("via") and self.point_shown(l, layers, idx):   # a ring where the layer changes
                 out += self._via_mark(x, y, idx, l, layers, z + 0.45)
+        m = self.transform().m11()
         for it in out:
-            it.setVisible(self.show_lines)
+            it.setVisible(self._shown(it, m))
             self.scene().addItem(it)
         return _Group(out)
+
+    def _shown(self, it, m):
+        """A line item's visibility: the lines' switch; a track's net-colored center line only while the
+        track is at least NET_LINE_PX wide on screen (narrower, the colors would only mix)."""
+        if not self.show_lines:
+            return False
+        return it.data(0) != "center" or it.data(1) * m >= NET_LINE_PX
+
+    def update_center_lines(self):
+        m = self.transform().m11()
+        for g in self.line_items:
+            for it in g.items:
+                if it.data(0) == "center":
+                    it.setVisible(self._shown(it, m))
 
     def _via_mark(self, x, y, idx, l, layers, z):
         """A via point at its real size (its via class): the copper ring in two halves, the layers before /
@@ -691,9 +713,10 @@ class SandboxView(QGraphicsView):
 
     def set_lines_visible(self, on):
         self.show_lines = bool(on)
+        m = self.transform().m11()
         for g in self.line_items:
             for it in g.items:
-                it.setVisible(self.show_lines)
+                it.setVisible(self._shown(it, m))
         self._handles()
         self.draw_couplings()
 

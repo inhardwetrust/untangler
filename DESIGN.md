@@ -99,7 +99,9 @@ Two parts, a splitter:
     is drawn as a track: the layer's color (virtual: its own; board:
     KiCad-like defaults), real width in mm (the project's default track
     width, Project tab), so it scales with the zoom like a KiCad track; the
-    thin net-colored line stays over it. A segment without a layer is the
+    thin net-colored line stays over it while the track is at least 5 px
+    wide on screen (`NET_LINE_PX`); zoomed out further only the layer's
+    color shows (the colors would just mix); a picked net keeps its line. A segment without a layer is the
     thin line only. A wide track is picked anywhere on it. A segment on a hidden layer (not in Work layers,
     or its eye closed) is not drawn at all, nor its points, and is not
     picked; it keeps its layer. A segment without a layer always shows.

@@ -125,6 +125,26 @@ check(abs(0.25 * v.transform().m11() - 4 * px0) < 1e-6, "zoom in x4: the track 4
 v.scale(0.25, 0.25)
 w.prefs.track_width.setValue(0.1); app.processEvents()
 w.top_tabs.setCurrentWidget(w.props)
+
+# the net's center line over a track: only while the track is wide enough on screen
+from view.sandbox_view import NET_LINE_PX           # noqa: E402
+sel_keep = (set(v.selected), set(v.objects))
+v.set_selection([], []); app.processEvents()
+center = lambda: [it for it in v.line_items[v.index[k8]].items if it.data(0) == "center"]
+plain = [it for l in v.lines if not any(l.seg_layers()) for it in v.line_items[v.index[l.key]].items]
+v.fit(); v.scale(NET_LINE_PX * 0.5 / (0.1 * v.transform().m11()), NET_LINE_PX * 0.5 / (0.1 * v.transform().m11()))
+v.update_pad_text(); app.processEvents()
+check(center() and not any(it.isVisible() for it in center()), "zoomed out: the track's center line hidden")
+check(plain and all(it.isVisible() for it in plain if it.data(0) is None and it.pen().isCosmetic()),
+      "a line without a layer stays")
+f = 4 / 0.5
+v.scale(f, f); v.update_pad_text(); app.processEvents()
+check(all(it.isVisible() for it in center()), "zoomed in: back")
+v.scale(1 / f, 1 / f); v.update_pad_text()
+v.set_selection([dq8.net], []); app.processEvents()
+thin = [it for it in v.line_items[v.index[k8]].items if it.pen().isCosmetic() and it.pen().widthF() == 3]
+check(thin and all(it.isVisible() for it in thin), "a picked net keeps its line zoomed out")
+v.set_selection(*sel_keep); v.fit(); app.processEvents()
 check(dq8.point_kinds() == ["pad", "pad"], "F.Cu on F.Cu pads: no via")
 
 # double click adds a point (picked), then the second half goes to B.Cu -> the point is a via
