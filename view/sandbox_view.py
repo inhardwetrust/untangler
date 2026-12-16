@@ -52,7 +52,8 @@ from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsLineItem, QGraphic
                                QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView)
 
 from model.board import union_box
-from model.connections import insert_point, join_values, remove_point, split_values
+from model.connections import (insert_point, join_values, point_inserted, point_removed, points_after_segment_move,
+                               remove_point, split_values)
 
 BACKGROUND = QColor(0, 16, 35)
 LAYER_COLORS = {"F.Cu": (200, 52, 52), "B.Cu": (77, 127, 196)}
@@ -64,7 +65,8 @@ PICKED = QColor(255, 230, 0)            # a selected object
 SWAPPED = (255, 150, 0)                 # the ring of a pad whose net a local swap changed
 THROUGH_PAD = (227, 183, 46)            # a pad on every copper layer, in copper colors (KiCad's "through-hole pads")
 TRACK_ALPHA = 200                       # a segment with a layer: its track, in the layer's color
-VIA_MARK_R = 0.22                       # mm, the ring of a via point
+VIA_DEFAULT = (0.4, 0.25, 0.1)          # mm: diameter, drill, clearance when no via_params is given
+CLEARANCE_RGB = (200, 200, 200)         # the clearance circle around a via point
 PICK_PX = 5                             # how close (pixels) a click must be to a line or a point
 HANDLE_PX = 4                           # half size of a point's square
 DRAG_PX = 3                             # a segment drag starts after this many pixels
@@ -140,7 +142,7 @@ class SandboxView(QGraphicsView):
     segment_menu = Signal(str, int, QPoint)   # a right click on a segment: line key, segment, global pos
     pad_menu = Signal(str, QPoint)            # a right click on a KiCad pad (no line there): "U6.B8", global pos
     via_menu = Signal(str, QPoint)            # a right click on a KiCad via (no line there): its key, global pos
-    path_changed = Signal(str, str, list, list, list)   # a, b, the points from a, segment layers, width classes
+    path_changed = Signal(str, str, list, list, list, list)   # a, b, points from a, segment layers, widths, point vias
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -169,6 +171,7 @@ class SandboxView(QGraphicsView):
         self.track_width = 0.1          # mm: a segment with a layer is drawn as a track this wide
         self.width_of = None            # f(net) -> mm: the net's width class; None: track_width for all
         self.class_width = None         # f(width class) -> mm: a segment's own class
+        self.via_params = None          # f(via class) -> (diameter, drill, clearance) mm; "" = Default
         self.shown_layers = None        # layers whose outlines are drawn (Work layers, eye open); None = all
         self.layer_order = []           # Work layers, top of the list first: how segments stack
         self.index = {}                 # line key -> line index
@@ -450,7 +453,8 @@ class SandboxView(QGraphicsView):
         return _Group(out)
 
     def _via_mark(self, x, y, idx, l, layers, z):
-        """The ring of a via point: two halves, the layers before / after it (at a pad: the pad's, the segment's)."""
+        """A via point at its real size (its via class): the copper ring in two halves, the layers before /
+        after it (at a pad: the pad's, the segment's), the hole open, a thin circle at the clearance."""
         last = len(l.mid) + 1
         if idx == 0:
             two = (l.a_layers[0] if l.a_layers else "", layers[0])
@@ -459,15 +463,28 @@ class SandboxView(QGraphicsView):
         else:
             two = (layers[idx - 1], layers[idx])
         out = []
-        r = VIA_MARK_R
+        cls = l.pt_vias()[idx]
+        d, h, cl = self.via_params(cls) if self.via_params else VIA_DEFAULT
+        r = (d + h) / 4                         # the ring's middle; the pen covers hole..diameter
         for half, lay in enumerate(two):
             path = QPainterPath()
             path.arcMoveTo(QRectF(x - r, y - r, 2 * r, 2 * r), 90 + 180 * half)
             path.arcTo(QRectF(x - r, y - r, 2 * r, 2 * r), 90 + 180 * half, 180)
             it = QGraphicsPathItem(path)
-            it.setPen(self._pen(self._layer_rgb(lay) if lay else (255, 255, 255), 255, 3, True))
+            pen = QPen(_qc(self._layer_rgb(lay) if lay else (255, 255, 255), 255), (d - h) / 2,
+                       Qt.SolidLine, Qt.FlatCap, Qt.RoundJoin)
+            it.setPen(pen)
             it.setBrush(Qt.NoBrush); it.setZValue(z)
+            it.setData(0, "via ring")
             out.append(it)
+        if cl > 0:
+            rc = d / 2 + cl
+            c = QGraphicsEllipseItem(x - rc, y - rc, 2 * rc, 2 * rc)
+            pen = QPen(_qc(CLEARANCE_RGB, 150), 1, Qt.DashLine)
+            pen.setCosmetic(True)
+            c.setPen(pen); c.setBrush(Qt.NoBrush); c.setZValue(z)
+            c.setData(0, "via clearance")
+            out.append(c)
         return out
 
     def net_width(self, net):
@@ -736,6 +753,7 @@ class SandboxView(QGraphicsView):
                 return
             self._seg = {"k": k, "s": hit[1], "px": pos, "start": self.mapToScene(pos.toPoint()),
                          "mid": [tuple(p) for p in l.mid], "layers": l.seg_layers(), "widths": l.seg_widths(),
+                         "vias": l.pt_vias(),
                          "moved": False}
             return
         super().mousePressEvent(event)
@@ -830,6 +848,7 @@ class SandboxView(QGraphicsView):
             l = self.lines[k]
             if 1 <= i <= len(l.mid):
                 l.widths = join_values(l.seg_widths(), len(l.mid), i - 1)
+                l.vias = point_removed(l.pt_vias(), len(l.mid), i - 1)
                 l.mid, l.layers = remove_point(l.mid, l.seg_layers(), i - 1)
                 self.objects = set()
                 self._commit(k)
@@ -847,6 +866,7 @@ class SandboxView(QGraphicsView):
         y = pts[s][1] + t * (pts[s + 1][1] - pts[s][1])
         # segment s runs from point s to s+1: the new point is mid[s], points()[s + 1]
         l.widths = split_values(l.seg_widths(), len(l.mid), s)
+        l.vias = point_inserted(l.pt_vias(), len(l.mid), s)
         l.mid, l.layers = insert_point(l.mid, l.seg_layers(), s, (x, y))
         self.set_selection([l.net], [("pt", l.key, s + 1)])
         self._commit(k)
@@ -889,7 +909,7 @@ class SandboxView(QGraphicsView):
         l = self.lines[k]
         self._redraw_line(k)
         self._handles()
-        self.path_changed.emit(l.a, l.b, [tuple(p) for p in l.mid], l.seg_layers(), l.seg_widths())
+        self.path_changed.emit(l.a, l.b, [tuple(p) for p in l.mid], l.seg_layers(), l.seg_widths(), l.pt_vias())
 
     def mouseReleaseEvent(self, event):
         if self._pan is not None and event.button() in (Qt.MiddleButton, Qt.RightButton):
@@ -938,6 +958,7 @@ class SandboxView(QGraphicsView):
             l.mid = self.segment_moved(l, seg["s"], seg["mid"], sp.x() - seg["start"].x(), sp.y() - seg["start"].y())
             l.layers = self.segment_moved_layers(seg["layers"], seg["s"], len(seg["mid"]))
             l.widths = self.segment_moved_layers(seg["widths"], seg["s"], len(seg["mid"]))
+            l.vias = points_after_segment_move(seg["vias"], seg["s"], len(seg["mid"]))
             s0 = seg["s"] + (1 if seg["s"] == 0 else 0)          # a point was made at pad a: the segment moved on
             self.objects = {("seg", l.key, s0)}
             self._redraw_line(k)

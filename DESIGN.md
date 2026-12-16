@@ -121,6 +121,21 @@ Two parts, a splitter:
     a class shows it in its Nets row ("[fine 0.080]"). A net's segments
     with a layer are drawn at its class's width. Kept in session.toml as
     `[[width_classes]]` and `[[net_width_class]]`. Not on the undo stack.
+  - **Via classes** (through vias only): Diameter (copper), Hole,
+    Clearance, mm (KiCad's names). "Default" is the Project tab's "Default
+    via" (0.4 / 0.25 / 0.1, KiCad's netclass defaults), also shown and
+    editable as the first row of Defines > Vias; others are added ("V1"...),
+    renamed, edited, removed (their points: Default). A via that is none
+    (hole >= diameter) is refused. Every point (the ends too) keeps a via
+    class ("" = Default), set in the Selection tab ("Via"; "Via here" says
+    whether the point is a via now). It is kept whether or not the layers
+    change there: a point with no change shows no via but remembers its
+    class, and shows it once a change comes. It travels with its point
+    (new points get Default; a removed point's class goes). A via point is
+    drawn at its real size: the copper ring in two halves (the layers on
+    each side), the hole open, a dashed circle at diameter + 2 x clearance.
+    Kept in session.toml: `via_diameter / via_drill / via_clearance` (top
+    level), `[[via_classes]]`, and `vias` per point in `[[paths]]`.
   - **A segment's own width**: a width class per segment, or "(net)" (""):
     the net's class (Default when the net has none). Set in the Selection
     tab ("Width"; "Width, mm" shows the result) or the segment menu

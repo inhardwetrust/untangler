@@ -43,8 +43,8 @@ def rekey_paths(paths, p, q):
     swap = {p: q, q: p}
     out = {}
     for key, v in paths.items():
-        start, pts, lay, wid = (tuple(v) + ([], []))[:4]
+        start, pts, lay, wid, vs = (tuple(v) + ([], [], []))[:5]
         a, b = key.split("|")
         a2, b2 = swap.get(a, a), swap.get(b, b)
-        out["|".join(sorted((a2, b2)))] = (swap.get(start, start), list(pts), list(lay), list(wid))
+        out["|".join(sorted((a2, b2)))] = (swap.get(start, start), list(pts), list(lay), list(wid), list(vs))
     return out

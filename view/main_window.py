@@ -32,7 +32,7 @@ from kicad.live import LiveError, load_live, open_board_for
 from kicad.schematic import Schematic, SchematicError
 from kicad.pcbfile import load_pcb
 from model.connections import connection_lines, crossing_pairs, crossing_table
-from model.session import DEFAULT_CLASS, SandboxItem, Session
+from model.session import DEFAULT_CLASS, VIA_PARAMS, SandboxItem, Session
 from model.swaps import apply_swaps, final_nets, rekey_paths
 from view.sandbox_view import LINE_DEFAULT, SandboxView
 from model.board import natural_key
@@ -119,10 +119,15 @@ class MainWindow(QMainWindow):
         self.top_tabs.addTab(self.props, "Selection")
         self.top_tabs.addTab(self.prefs, "Project")
         self.defines = DefinesTab()
-        self.defines.width_edited.connect(self.set_class_width)
-        self.defines.renamed.connect(self.rename_width_class)
-        self.defines.add_requested.connect(self.add_width_class)
-        self.defines.remove_requested.connect(self.remove_width_classes)
+        dw, dv = self.defines.widths, self.defines.vias
+        dw.value_edited.connect(lambda name, i, val: self.set_class_width(name, val))
+        dw.renamed.connect(self.rename_width_class)
+        dw.add_requested.connect(self.add_width_class)
+        dw.remove_requested.connect(self.remove_width_classes)
+        dv.value_edited.connect(self.set_via_param)
+        dv.renamed.connect(self.rename_via_class)
+        dv.add_requested.connect(self.add_via_class)
+        dv.remove_requested.connect(self.remove_via_classes)
         self.top_tabs.addTab(self.defines, "Defines")
         self.top_tabs.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
         self.scope.tree.setHeaderLabels(["Name", ""])
@@ -402,23 +407,27 @@ class MainWindow(QMainWindow):
         elif nets:
             self.statusBar().showMessage(f"{len(nets)} nets selected")
 
-    def change_path(self, a, b, points, layers=None, widths=None):
+    def change_path(self, a, b, points, layers=None, widths=None, vias=None):
         """A line's points edited in the view (one undo step)."""
-        self.change_paths([(a, b, points, layers, widths)])
+        self.change_paths([(a, b, points, layers, widths, vias)])
 
     def change_paths(self, edits):
         """Several lines' points / segment layers / width classes at once: one undo step.
-        edits: [(a, b, points, layers)] or [(a, b, points, layers, widths)]; without widths (None)
-        a line keeps its segment widths while its number of points stays, else they go."""
+        edits: [(a, b, points, layers[, widths[, vias]])]; without widths / vias (or None) a line keeps
+        its segment widths / point vias while its number of points stays, else they go."""
         self.undo_stack.append(self._snap())
         self.redo_stack.clear()
         for e in edits:
             a, b, points, layers = e[:4]
             widths = e[4] if len(e) > 4 else None
+            vias = e[5] if len(e) > 5 else None
             if widths is None:
                 old = self.session.path_widths(a, b)
                 widths = old if len(old) == len(points) + 1 else []
-            self.session.set_path(a, b, points, layers, widths)
+            if vias is None:
+                old = self.session.path_vias(a, b)
+                vias = old if len(old) == len(points) + 2 else []
+            self.session.set_path(a, b, points, layers, widths, vias)
         self._paths_changed()
 
     # ---- properties ----
@@ -515,7 +524,11 @@ class MainWindow(QMainWindow):
              Field("kind", "Kind", values=kinds_pt),
              Field("x", "X, mm", "float", xs, editable=free),
              Field("y", "Y, mm", "float", ys, editable=free),
-             Field("layers", "Layers", values=around)] + self._net_route_fields(objs))
+             Field("layers", "Layers", values=around),
+             Field("via", "Via", "choice", [l.pt_vias()[i] for _, l, i in objs], self.via_choices()),
+             Field("via_now", "Via here", values=["yes" if l.point_kinds()[i].endswith("via")
+                                                  else "no (no layer change; the class is kept)"
+                                                  for _, l, i in objs])] + self._net_route_fields(objs))
 
     def layer_choices(self, current=()):
         """[(value, text)] for a segment's layer: (none), the Work layers, and any current one not among them."""
@@ -611,7 +624,7 @@ class MainWindow(QMainWindow):
         lay.setEnabled(any(any(x.seg_layers()) for x in mine))
         lay.setToolTip("every segment of the net without a layer; the points stay")
         clear = menu.addAction(f"Clear net {net}", lambda: self.clear_net(net))
-        clear.setEnabled(any(x.mid or any(x.seg_layers()) or any(x.seg_widths()) for x in mine))
+        clear.setEnabled(any(x.mid or any(x.seg_layers()) or any(x.seg_widths()) or any(x.pt_vias()) for x in mine))
         clear.setToolTip("all its lines straight again: no points, no layers, no segment widths (as KiCad gives them)")
 
     def clear_net_layers(self, net):
@@ -623,8 +636,8 @@ class MainWindow(QMainWindow):
 
     def clear_net(self, net):
         """Every line of `net` back to KiCad's straight connection: no points, no layers (one undo step)."""
-        edits = [(x.a, x.b, [], [], []) for x in self.lines
-                 if x.net == net and (x.mid or any(x.seg_layers()) or any(x.seg_widths()))]
+        edits = [(x.a, x.b, [], [], [], []) for x in self.lines
+                 if x.net == net and (x.mid or any(x.seg_layers()) or any(x.seg_widths()) or any(x.pt_vias()))]
         if edits:
             self.change_paths(edits)        # picked objects that no longer exist drop out of the selection
             self.statusBar().showMessage(f"{net}: {len(edits)} line{'s' if len(edits) > 1 else ''} straight again")
@@ -793,9 +806,11 @@ class MainWindow(QMainWindow):
             if nets and value:
                 self.set_nets_width_class(nets, value)
             return
-        work = {}                                   # line key -> [line, mid, layers, widths]
+        work = {}                                   # line key -> [line, mid, layers, widths, vias]
         for kind, l, i in objs:
-            w = work.setdefault(l.key, [l, list(l.mid), l.seg_layers(), l.seg_widths()])
+            w = work.setdefault(l.key, [l, list(l.mid), l.seg_layers(), l.seg_widths(), l.pt_vias()])
+            if kind == "pt" and name == "via":
+                w[4][i] = value or ""
             if kind == "seg" and name == "layer":
                 w[2][i] = value or ""
             elif kind == "seg" and name == "seg_width":
@@ -803,8 +818,8 @@ class MainWindow(QMainWindow):
             elif kind == "pt" and name in ("x", "y") and 1 <= i <= len(l.mid):
                 x, y = w[1][i - 1]
                 w[1][i - 1] = (float(value), y) if name == "x" else (x, float(value))
-        edits = [(l.a, l.b, mid, lay, wid) for l, mid, lay, wid in work.values()
-                 if mid != list(l.mid) or lay != l.seg_layers() or wid != l.seg_widths()]
+        edits = [(l.a, l.b, mid, lay, wid, vs) for l, mid, lay, wid, vs in work.values()
+                 if mid != list(l.mid) or lay != l.seg_layers() or wid != l.seg_widths() or vs != l.pt_vias()]
         if edits:
             self.change_paths(edits)
 
@@ -813,6 +828,7 @@ class MainWindow(QMainWindow):
         if err:
             self.statusBar().showMessage(f"session not saved: {err}")
         self.refresh_lines()
+        self._fill_defines()                            # the via classes' point counts
         self._undo_state()
 
     def _snap(self):
@@ -1060,6 +1076,7 @@ class MainWindow(QMainWindow):
         self.view.track_width = ses.track_width
         self.view.width_of = ses.width_of
         self.view.class_width = ses.class_width
+        self.view.via_params = ses.via_params
         self.prefs.set_values(ses)
         self._fill_defines()
         self.view.layer_order = [x.ref for x in ses.layers]
@@ -1158,7 +1175,34 @@ class MainWindow(QMainWindow):
         if name == "track_width":
             self.session.track_width = float(value)
             self.view.track_width = float(value)
+        elif name.startswith("via_"):
+            return self.set_via_param(DEFAULT_CLASS, VIA_PARAMS.index(name[4:]), value)
         self._widths_changed(f"{name} = {value}")
+
+    # ---- via classes (Defines tab; Default: Project tab; points: Selection tab) ----
+    def set_via_param(self, name, idx, value):
+        err = self.session.set_via_param(name, idx, value)
+        self._widths_changed(f"{name}: {VIA_PARAMS[idx]} {value} mm", f"via not changed: {err}" if err else "")
+
+    def rename_via_class(self, old, new):
+        err = self.session.rename_via_class(old, new)
+        self._widths_changed(f"{old} -> {new.strip()}", f"not renamed: {err}" if err else "")
+
+    def add_via_class(self):
+        name = self.session.add_via_class()
+        self._widths_changed(f"via class {name} added")
+
+    def remove_via_classes(self, names):
+        for n in names:
+            self.session.remove_via_class(n)
+        self._widths_changed(f"removed: {', '.join(names)} (their points: Default)")
+
+    def via_choices(self):
+        """[(value, text)] for a point's via class: "" = Default, then the others."""
+        ses = self.session
+        txt = lambda p: f"\u2300{p[0]:.3f} / hole {p[1]:.3f} / cl {p[2]:.3f}"
+        return [("", f"Default   {txt(ses.via_default)}")] + \
+               [(n, f"{n}   {txt(ses.via_classes[n])}") for n in ses.via_classes]
 
     # ---- width classes (Defines tab, Nets menu, Selection tab) ----
     def _fill_defines(self):
@@ -1166,7 +1210,13 @@ class MainWindow(QMainWindow):
         uses = {}
         for c in ses.net_width.values():
             uses[c] = uses.get(c, 0) + 1
-        self.defines.set_classes([(n, ses.class_width(n)) for n in ses.width_class_names()], uses)
+        self.defines.widths.set_classes([(n, (ses.class_width(n),)) for n in ses.width_class_names()], uses)
+        vuses = {}
+        for v in ses.paths.values():
+            for c in (v[4] if len(v) > 4 else []):
+                if c:
+                    vuses[c] = vuses.get(c, 0) + 1
+        self.defines.vias.set_classes([(n, ses.via_params(n)) for n in ses.via_class_names()], vuses)
 
     def _widths_changed(self, message="", error=""):
         """After any width class change: saved, the tables and the drawing follow."""
@@ -1176,6 +1226,7 @@ class MainWindow(QMainWindow):
         self.view.track_width = self.session.track_width
         self.view.width_of = self.session.width_of
         self.view.class_width = self.session.class_width
+        self.view.via_params = self.session.via_params
         self.refresh_lines()                            # a class removed / renamed: the segments' widths too
         keep = self.netpick.selected_keys()
         self._fill_pickers()

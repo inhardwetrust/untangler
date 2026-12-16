@@ -33,6 +33,15 @@
 #   name = "fine"
 #   width = 0.08                       # mm
 #
+#   via_diameter = 0.4                 # (top level) the Default via class: copper diameter, hole, clearance (mm)
+#   via_drill = 0.25
+#   via_clearance = 0.1
+#   [[via_classes]]                    # Defines: via classes besides "Default", in order
+#   name = "small"
+#   diameter = 0.35
+#   drill = 0.2
+#   clearance = 0.1
+#
 #   [[net_width_class]]                # a net's width class (absent: "Default")
 #   net = "/DDR3_DQ8"
 #   class = "fine"
@@ -52,6 +61,8 @@
 #   points = [[200.0, 85.0], [205.5, 86.3]]   # mm, listed from a
 #   layers = ["F.Cu", "", "B.Cu"]      # per segment from a ("" = none); absent: none
 #   widths = ["", "fine", ""]          # per segment from a: a width class ("" = the net's); absent: all ""
+#   vias = ["", "small", "", ""]       # per point from a (the ends too): a via class ("" = Default);
+#                                      # kept even where the point is no via now; absent: all ""
 #
 # A missing or damaged file gives an empty session (the error is kept to be
 # shown); the program must start anyway.
@@ -114,7 +125,19 @@ class Folder:
 
 DEFAULT_TRACK_WIDTH = 0.1          # mm: the draft width (the final widths come later, in KiCad)
 TRACK_WIDTH_MIN, TRACK_WIDTH_MAX = 0.01, 5.0
+DEFAULT_VIA = (0.4, 0.25, 0.1)     # mm: diameter (copper), drill (hole), clearance; KiCad's netclass defaults
+VIA_PARAMS = ("diameter", "drill", "clearance")
 DEFAULT_CLASS = "Default"          # the width class every net has unless given another; its width: track_width
+
+
+def via_error(p):
+    """Why (diameter, drill, clearance) is no via, or ""."""
+    d, h, c = p
+    if not (TRACK_WIDTH_MIN <= h < d <= TRACK_WIDTH_MAX):
+        return f"need {TRACK_WIDTH_MIN} <= hole < diameter <= {TRACK_WIDTH_MAX} mm"
+    if not 0 <= c <= TRACK_WIDTH_MAX:
+        return f"clearance 0..{TRACK_WIDTH_MAX} mm"
+    return ""
 
 
 @dataclass
@@ -125,6 +148,8 @@ class Session:
     margin: float = 2.0
     track_width: float = DEFAULT_TRACK_WIDTH             # mm: the "Default" width class
     width_classes: dict = field(default_factory=dict)    # name -> mm, besides "Default", in order
+    via_default: tuple = DEFAULT_VIA                     # the Default via class (Project tab)
+    via_classes: dict = field(default_factory=dict)      # name -> (diameter, drill, clearance), besides Default
     net_width: dict = field(default_factory=dict)        # net -> width class name (absent: "Default")
     hidden_classes: list = field(default_factory=list)
     layers: list = field(default_factory=list)           # SandboxItem: the Work layers, in order
@@ -235,13 +260,67 @@ class Session:
 
     def _map_seg_widths(self, f):
         """Every kept segment width class through f (a removed class: "", a renamed one: the new name)."""
+        self._map_paths(3, f)
+
+    def _map_paths(self, idx, f):
+        """Every kept per-segment (idx 3: widths) or per-point (idx 4: vias) class through f."""
         for key, v in list(self.paths.items()):
-            a, pts, lay, wid = (tuple(v) + ([],))[:4]
-            wid = [f(c) for c in wid]
-            if pts or any(lay) or any(wid):
-                self.paths[key] = (a, pts, lay, wid)
+            v = list((tuple(v) + ([], []))[:5])
+            v[idx] = [f(c) for c in v[idx]]
+            a, pts, lay, wid, vs = v
+            if pts or any(lay) or any(wid) or any(vs):
+                self.paths[key] = tuple(v)
             else:
                 del self.paths[key]
+
+    # ---- via classes (Defines; Default: the Project tab) ----
+    def via_class_names(self):
+        return [DEFAULT_CLASS] + list(self.via_classes)
+
+    def via_params(self, name):
+        """(diameter, drill, clearance) mm of a via class ("" or Default: the Default one)."""
+        return self.via_classes.get(name, self.via_default) if name and name != DEFAULT_CLASS else self.via_default
+
+    def add_via_class(self):
+        n = 1
+        while f"V{n}" in self.via_classes:
+            n += 1
+        self.via_classes[f"V{n}"] = tuple(self.via_default)
+        return f"V{n}"
+
+    def remove_via_class(self, name):
+        if name in self.via_classes:
+            del self.via_classes[name]
+            self._map_paths(4, lambda c: "" if c == name else c)
+
+    def rename_via_class(self, old, new):
+        new = new.strip()
+        if old not in self.via_classes:
+            return "Default keeps its name" if old == DEFAULT_CLASS else "no such class"
+        if new == old:
+            return ""
+        if not new:
+            return "empty name"
+        if new == DEFAULT_CLASS or new in self.via_classes:
+            return f"'{new}' exists"
+        self.via_classes = {(new if k == old else k): v for k, v in self.via_classes.items()}
+        self._map_paths(4, lambda c: new if c == old else c)
+        return ""
+
+    def set_via_param(self, name, idx, value):
+        """One of diameter (0), drill (1), clearance (2) of a class; an error text or ""."""
+        cur = list(self.via_params(name))
+        cur[idx] = float(value)
+        err = via_error(cur)
+        if err:
+            return err
+        if name == DEFAULT_CLASS:
+            self.via_default = tuple(cur)
+        elif name in self.via_classes:
+            self.via_classes[name] = tuple(cur)
+        else:
+            return "no such class"
+        return ""
 
     def rename_width_class(self, old, new):
         new = new.strip()
@@ -371,9 +450,9 @@ class Session:
         self.fps.set_visible(ref, visible)
 
     # ---- paths ----
-    def set_path(self, a, b, points, layers=None, widths=None):
-        """The points of the line a -> b (listed from a), its segments' layers and width classes;
-        no points, no layer and no width = a plain straight line again (nothing kept)."""
+    def set_path(self, a, b, points, layers=None, widths=None, vias=None):
+        """The points of the line a -> b (listed from a), its segments' layers and width classes, its
+        points' via classes; nothing of these = a plain straight line again (nothing kept)."""
         key = "|".join(sorted((a, b)))
         n = len(points) + 1
         lay = [str(x or "") for x in (layers or [])][:n]
@@ -381,10 +460,19 @@ class Session:
         known = set(self.width_class_names())
         wid = [str(x or "") if str(x or "") in known else "" for x in (widths or [])][:n]
         wid += [""] * (n - len(wid))
-        if points or any(lay) or any(wid):
-            self.paths[key] = (a, [(round(float(x), 4), round(float(y), 4)) for x, y in points], lay, wid)
+        vs = [str(x or "") if str(x or "") in self.via_classes else "" for x in (vias or [])][:n + 1]
+        vs += [""] * (n + 1 - len(vs))
+        if points or any(lay) or any(wid) or any(vs):
+            self.paths[key] = (a, [(round(float(x), 4), round(float(y), 4)) for x, y in points], lay, wid, vs)
         else:
             self.paths.pop(key, None)
+
+    def path_vias(self, a, b):
+        """The kept point via classes of the line a -> b, listed from a ([] = none kept)."""
+        v = self.paths.get("|".join(sorted((a, b))))
+        if not v or len(v) < 5:
+            return []
+        return list(v[4]) if v[0] == a else list(reversed(v[4]))
 
     def path_widths(self, a, b):
         """The kept segment width classes of the line a -> b, listed from a ([] = none kept)."""
@@ -394,7 +482,8 @@ class Session:
         return list(v[3]) if v[0] == a else list(reversed(v[3]))
 
     def paths_copy(self):
-        return {k: (v[0], list(v[1]), list(v[2]), list(v[3]) if len(v) > 3 else []) for k, v in self.paths.items()}
+        return {k: (v[0], list(v[1]), list(v[2]), list(v[3]) if len(v) > 3 else [], list(v[4]) if len(v) > 4 else [])
+                for k, v in self.paths.items()}
 
     # ---- file ----
     @staticmethod
@@ -433,6 +522,13 @@ class Session:
                 name, wd = str(it["name"]).strip(), float(it["width"])
                 if name and name != DEFAULT_CLASS and TRACK_WIDTH_MIN <= wd <= TRACK_WIDTH_MAX:
                     s.width_classes[name] = wd
+            vd = tuple(float(d.get(f"via_{k}", DEFAULT_VIA[i])) for i, k in enumerate(VIA_PARAMS))
+            s.via_default = vd if not via_error(vd) else DEFAULT_VIA
+            for it in d.get("via_classes", []):
+                name = str(it["name"]).strip()
+                vp = tuple(float(it[k]) for k in VIA_PARAMS)
+                if name and name != DEFAULT_CLASS and not via_error(vp):
+                    s.via_classes[name] = vp
             for it in d.get("net_width_class", []):
                 if str(it["class"]) in s.width_classes:
                     s.net_width[str(it["net"])] = str(it["class"])
@@ -441,7 +537,8 @@ class Session:
                                  for it in d.get("suppressed_vias", [])}
             for it in d.get("paths", []):
                 s.set_path(str(it["a"]), str(it["b"]), [(float(x), float(y)) for x, y in it.get("points", [])],
-                           [str(x) for x in it.get("layers", [])], [str(x) for x in it.get("widths", [])])
+                           [str(x) for x in it.get("layers", [])], [str(x) for x in it.get("widths", [])],
+                           [str(x) for x in it.get("vias", [])])
         except (OSError, ValueError, KeyError, TypeError) as error:     # TOMLDecodeError is a ValueError
             return cls(path=path, error=f"{path}: {error}")
         return s
@@ -451,6 +548,7 @@ class Session:
         b = lambda v: "true" if v else "false"
         out = [f"version = {FORMAT_VERSION}", f"margin = {self.margin!r}", f"track_width = {self.track_width!r}",
                "hidden_classes = [" + ", ".join(q(c) for c in self.hidden_classes) + "]"] + \
+              [f"via_{k} = {self.via_default[i]!r}" for i, k in enumerate(VIA_PARAMS)] + \
               (["layers_set = true"] if self.layers_set else []) + [""]
         for it in self.sandbox:
             out += ["[[sandbox]]", f"ref = {q(it.ref)}", f"visible = {b(it.visible)}", ""]
@@ -464,6 +562,8 @@ class Session:
                    ([f"color = [{', '.join(str(int(c)) for c in it.color)}]"] if it.virtual and it.color else []) + [""]
         for name, wd in self.width_classes.items():
             out += ["[[width_classes]]", f"name = {q(name)}", f"width = {wd!r}", ""]
+        for name, vp in self.via_classes.items():
+            out += ["[[via_classes]]", f"name = {q(name)}"] + [f"{k} = {vp[i]!r}" for i, k in enumerate(VIA_PARAMS)] + [""]
         for net in sorted(self.net_width):
             out += ["[[net_width_class]]", f"net = {q(net)}", f"class = {q(self.net_width[net])}", ""]
         for a, b2 in self.swaps:
@@ -472,12 +572,13 @@ class Session:
             x, y = key.split(",")
             out += ["[[suppressed_vias]]", f"x = {x}", f"y = {y}", f"net = {q(self.suppressed_vias[key])}", ""]
         for key in sorted(self.paths):
-            a, pts, lay, wid = (tuple(self.paths[key]) + ([],))[:4]
+            a, pts, lay, wid, vs = (tuple(self.paths[key]) + ([], []))[:5]
             other = key.split("|")[1] if key.split("|")[0] == a else key.split("|")[0]
             out += ["[[paths]]", f"a = {q(a)}", f"b = {q(other)}",
                     "points = [" + ", ".join(f"[{x!r}, {y!r}]" for x, y in pts) + "]"] + \
                    (["layers = [" + ", ".join(q(x) for x in lay) + "]"] if any(lay) else []) + \
-                   (["widths = [" + ", ".join(q(x) for x in wid) + "]"] if any(wid) else []) + [""]
+                   (["widths = [" + ", ".join(q(x) for x in wid) + "]"] if any(wid) else []) + \
+                   (["vias = [" + ", ".join(q(x) for x in vs) + "]"] if any(vs) else []) + [""]
         return "\n".join(out)
 
     def save(self):
