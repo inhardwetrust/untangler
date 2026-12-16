@@ -129,6 +129,55 @@ check(D.class_names() == ["Default", "W1"] and w.session.width_class_of("/DDR3_D
       "removed; its nets Default again")
 check(tracks("/DDR3_DQ8") == [0.12], "drawn at Default")
 
+# a segment's own width: (net) = its net's class; split / join / move keep it; menu; class removal
+D.add_btn.click(); app.processEvents()
+T.item(2, 0).setText("wide"); T.item(2, 1).setText("0.3"); app.processEvents()
+l8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+w.change_paths([(l8.a, l8.b, [((l8.x0 + l8.x1) / 2, (l8.y0 + l8.y1) / 2 + 1)], ["F.Cu", "F.Cu"])]); app.processEvents()
+k8 = next(l.key for l in w.lines if l.net == "/DDR3_DQ8")
+v.set_selection(["/DDR3_DQ8"], [("seg", k8, 1)]); w.update_props(); app.processEvents()
+combo = P.widgets["seg_width"]
+check(combo.currentText().startswith("(net)") and P.widgets["width_mm"].text() == "0.120", "segment: (net), 0.120 mm")
+i = next(i for i in range(combo.count()) if combo.itemData(i) == "wide")
+combo.setCurrentIndex(i); combo.activated.emit(i); app.processEvents()
+l8 = next(l for l in w.lines if l.net == "/DDR3_DQ8")
+check(l8.seg_widths() == ["", "wide"] and tracks("/DDR3_DQ8") == [0.12, 0.3], f"segment 2 wide: {tracks('/DDR3_DQ8')}")
+w.set_nets_width_class(["/DDR3_DQ8"], "W1"); app.processEvents()
+check(tracks("/DDR3_DQ8") == [0.12, 0.3], "a net class change leaves the own width (W1 = 0.12 too)")
+T.item(1, 1).setText("0.2"); app.processEvents()                    # W1 -> 0.2
+check(tracks("/DDR3_DQ8") == [0.2, 0.3], f"segment 1 follows its net's class, 2 its own: {tracks('/DDR3_DQ8')}")
+# the segment menu: one segment
+m = w.segment_menu(k8, 0)
+sub = next(a.menu() for a in m.actions() if a.menu() and a.menu().title() == "Width")
+acts = [a for a in sub.actions() if a.isCheckable()]
+check(acts[0].isChecked() and acts[0].text().startswith("(net)"), "menu: segment 1 is (net)")
+next(a for a in acts if a.text().startswith("Default")).trigger(); app.processEvents()
+check(next(l for l in w.lines if l.net == "/DDR3_DQ8").seg_widths() == ["Default", "wide"]
+      and tracks("/DDR3_DQ8") == [0.12, 0.3], "menu: segment 1 Default (0.12), not its net's W1")
+# a new point on the wide segment: both halves wide; undo
+v.set_selection(["/DDR3_DQ8"], [])
+pts = next(l for l in v.lines if l.net == "/DDR3_DQ8").points()
+mx, my = (pts[1][0] + pts[2][0]) / 2, (pts[1][1] + pts[2][1]) / 2
+from PySide6.QtCore import QPointF, Qt              # noqa: E402
+from PySide6.QtTest import QTest                    # noqa: E402
+v.fit(); v.centerOn(mx, my); app.processEvents()
+QTest.mouseDClick(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(QPointF(mx, my))); app.processEvents()
+check(next(l for l in w.lines if l.net == "/DDR3_DQ8").seg_widths() == ["Default", "wide", "wide"],
+      "a new point: both halves keep the width")
+w.undo(); app.processEvents()
+check(next(l for l in w.lines if l.net == "/DDR3_DQ8").seg_widths() == ["Default", "wide"], "undo brings it back")
+# Clear layers keeps widths; class removal / rename reach the segments
+w.clear_net_layers("/DDR3_DQ8"); app.processEvents()
+check(next(l for l in w.lines if l.net == "/DDR3_DQ8").seg_widths() == ["Default", "wide"], "Clear layers keeps widths")
+T.item(2, 0).setText("broad"); app.processEvents()
+check(next(l for l in w.lines if l.net == "/DDR3_DQ8").seg_widths() == ["Default", "broad"], "a rename reaches segments")
+check("widths = [\"Default\", \"broad\"]" in open(w.session.path, encoding="utf8").read(), "kept in [[paths]]")
+T.selectRow(2); D.remove_btn.click(); app.processEvents()
+check(next(l for l in w.lines if l.net == "/DDR3_DQ8").seg_widths() == ["Default", ""], "a removed class: (net) again")
+w.clear_net("/DDR3_DQ8"); app.processEvents()
+check(not any(next(l for l in w.lines if l.net == "/DDR3_DQ8").seg_widths()), "Clear net: no own widths")
+w.set_nets_width_class(["/DDR3_DQ8"], "Default"); T.item(1, 1).setText("0.12"); app.processEvents()
+
 # kept
 s = Session.load(w.session.path)
 check(s.width_classes == {"W1": 0.12} and s.net_width == {"/DDR3_DQ0": "W1"} and s.track_width == 0.12,

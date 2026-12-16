@@ -52,7 +52,7 @@ from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsLineItem, QGraphic
                                QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView)
 
 from model.board import union_box
-from model.connections import insert_point, remove_point
+from model.connections import insert_point, join_values, remove_point, split_values
 
 BACKGROUND = QColor(0, 16, 35)
 LAYER_COLORS = {"F.Cu": (200, 52, 52), "B.Cu": (77, 127, 196)}
@@ -140,7 +140,7 @@ class SandboxView(QGraphicsView):
     segment_menu = Signal(str, int, QPoint)   # a right click on a segment: line key, segment, global pos
     pad_menu = Signal(str, QPoint)            # a right click on a KiCad pad (no line there): "U6.B8", global pos
     via_menu = Signal(str, QPoint)            # a right click on a KiCad via (no line there): its key, global pos
-    path_changed = Signal(str, str, list, list)   # a, b, the points from a, the segment layers from a
+    path_changed = Signal(str, str, list, list, list)   # a, b, the points from a, segment layers, width classes
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -168,6 +168,7 @@ class SandboxView(QGraphicsView):
         self.layer_colors = {}          # layer name -> (r, g, b): the track of a segment on it
         self.track_width = 0.1          # mm: a segment with a layer is drawn as a track this wide
         self.width_of = None            # f(net) -> mm: the net's width class; None: track_width for all
+        self.class_width = None         # f(width class) -> mm: a segment's own class
         self.shown_layers = None        # layers whose outlines are drawn (Work layers, eye open); None = all
         self.layer_order = []           # Work layers, top of the list first: how segments stack
         self.index = {}                 # line key -> line index
@@ -421,6 +422,7 @@ class SandboxView(QGraphicsView):
         pen = self._pen(col, 255, w, True)
         out = []
         layers = l.seg_layers()
+        widths = l.seg_widths()
         for s, (x0, y0, x1, y1) in enumerate(l.segments()):
             lay = layers[s]
             if not self.layer_shown(lay):               # its layer's eye closed: not drawn, not picked
@@ -428,7 +430,8 @@ class SandboxView(QGraphicsView):
             zs = z + self.layer_rank(lay)
             if lay:                                     # the track: real width in mm, the layer's color, under the line
                 o = QGraphicsLineItem(x0, y0, x1, y1)
-                o.setPen(self._pen(self.layer_colors.get(lay, (160, 160, 160)), TRACK_ALPHA, self.net_width(l.net)))
+                o.setPen(self._pen(self.layer_colors.get(lay, (160, 160, 160)), TRACK_ALPHA,
+                                   self.seg_width(l.net, widths[s])))
                 o.setZValue(zs - 0.005)
                 out.append(o)
             item = QGraphicsLineItem(x0, y0, x1, y1)
@@ -470,6 +473,10 @@ class SandboxView(QGraphicsView):
     def net_width(self, net):
         """mm: the track width of a net's segments with a layer."""
         return self.width_of(net) if self.width_of else self.track_width
+
+    def seg_width(self, net, cls):
+        """mm: a segment's track width: its own width class, else its net's."""
+        return self.class_width(cls) if cls and self.class_width else self.net_width(net)
 
     def layer_shown(self, lay):
         """A segment on `lay` is drawn: no layer, or a layer in Work layers with the eye open."""
@@ -637,15 +644,16 @@ class SandboxView(QGraphicsView):
         if not self.show_lines:
             return None
         best, bd = None, PICK_PX + 1e-9
+        m = self.transform().m11()
         for k, l in enumerate(self.lines):
-            wide = max(0.0, self.net_width(l.net) * self.transform().m11() / 2 - PICK_PX)   # a wide track: all of it
             pts = [self._px(*p) for p in l.points()]
-            layers = l.seg_layers()
+            layers, widths = l.seg_layers(), l.seg_widths()
             for s in range(len(pts) - 1):
                 if not self.layer_shown(layers[s]):
                     continue
                 d, _ = _seg_dist(pos.x(), pos.y(), *pts[s], *pts[s + 1])
-                d -= wide if layers[s] else 0
+                if layers[s]:                           # a wide track: picked anywhere on it
+                    d -= max(0.0, self.seg_width(l.net, widths[s]) * m / 2 - PICK_PX)
                 d -= 0.5 if l.net in self.selected else 0       # ties go to a selected net
                 if d < bd:
                     best, bd = (k, s), d
@@ -727,7 +735,8 @@ class SandboxView(QGraphicsView):
                     self._drag = [k, h[1], False]       # line, index in points(), moved
                 return
             self._seg = {"k": k, "s": hit[1], "px": pos, "start": self.mapToScene(pos.toPoint()),
-                         "mid": [tuple(p) for p in l.mid], "layers": l.seg_layers(), "moved": False}
+                         "mid": [tuple(p) for p in l.mid], "layers": l.seg_layers(), "widths": l.seg_widths(),
+                         "moved": False}
             return
         super().mousePressEvent(event)
 
@@ -820,6 +829,7 @@ class SandboxView(QGraphicsView):
             k, i = h
             l = self.lines[k]
             if 1 <= i <= len(l.mid):
+                l.widths = join_values(l.seg_widths(), len(l.mid), i - 1)
                 l.mid, l.layers = remove_point(l.mid, l.seg_layers(), i - 1)
                 self.objects = set()
                 self._commit(k)
@@ -836,6 +846,7 @@ class SandboxView(QGraphicsView):
         x = pts[s][0] + t * (pts[s + 1][0] - pts[s][0])
         y = pts[s][1] + t * (pts[s + 1][1] - pts[s][1])
         # segment s runs from point s to s+1: the new point is mid[s], points()[s + 1]
+        l.widths = split_values(l.seg_widths(), len(l.mid), s)
         l.mid, l.layers = insert_point(l.mid, l.seg_layers(), s, (x, y))
         self.set_selection([l.net], [("pt", l.key, s + 1)])
         self._commit(k)
@@ -878,7 +889,7 @@ class SandboxView(QGraphicsView):
         l = self.lines[k]
         self._redraw_line(k)
         self._handles()
-        self.path_changed.emit(l.a, l.b, [tuple(p) for p in l.mid], l.seg_layers())
+        self.path_changed.emit(l.a, l.b, [tuple(p) for p in l.mid], l.seg_layers(), l.seg_widths())
 
     def mouseReleaseEvent(self, event):
         if self._pan is not None and event.button() in (Qt.MiddleButton, Qt.RightButton):
@@ -926,6 +937,7 @@ class SandboxView(QGraphicsView):
             l = self.lines[k]
             l.mid = self.segment_moved(l, seg["s"], seg["mid"], sp.x() - seg["start"].x(), sp.y() - seg["start"].y())
             l.layers = self.segment_moved_layers(seg["layers"], seg["s"], len(seg["mid"]))
+            l.widths = self.segment_moved_layers(seg["widths"], seg["s"], len(seg["mid"]))
             s0 = seg["s"] + (1 if seg["s"] == 0 else 0)          # a point was made at pad a: the segment moved on
             self.objects = {("seg", l.key, s0)}
             self._redraw_line(k)

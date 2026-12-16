@@ -121,6 +121,16 @@ Two parts, a splitter:
     a class shows it in its Nets row ("[fine 0.080]"). A net's segments
     with a layer are drawn at its class's width. Kept in session.toml as
     `[[width_classes]]` and `[[net_width_class]]`. Not on the undo stack.
+  - **A segment's own width**: a width class per segment, or "(net)" (""):
+    the net's class (Default when the net has none). Set in the Selection
+    tab ("Width"; "Width, mm" shows the result) or the segment menu
+    ("Width" submenu; for a group: "Width (all of them)"). It travels with
+    the segment like its layer: a new point splits it (both halves keep
+    it), a removed point joins (the first's, else the second's), a moved
+    segment's new short pieces keep it; swaps keep it. Clear layers keeps
+    it, Clear net drops it; a removed class gives "(net)", a renamed one is
+    renamed on the segments. Undoable (it is part of the path). Kept in
+    `[[paths]]` as `widths`.
   - **Selection of objects.** A click on a point or a segment picks it (and
     its net; where several points lie in one place, an end of the picked
     segment, or a picked point, wins; the segment's pick then goes, so a

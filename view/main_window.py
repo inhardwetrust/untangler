@@ -402,16 +402,23 @@ class MainWindow(QMainWindow):
         elif nets:
             self.statusBar().showMessage(f"{len(nets)} nets selected")
 
-    def change_path(self, a, b, points, layers=None):
+    def change_path(self, a, b, points, layers=None, widths=None):
         """A line's points edited in the view (one undo step)."""
-        self.change_paths([(a, b, points, layers)])
+        self.change_paths([(a, b, points, layers, widths)])
 
     def change_paths(self, edits):
-        """Several lines' points / segment layers at once: one undo step. edits: [(a, b, points, layers)]."""
+        """Several lines' points / segment layers / width classes at once: one undo step.
+        edits: [(a, b, points, layers)] or [(a, b, points, layers, widths)]; without widths (None)
+        a line keeps its segment widths while its number of points stays, else they go."""
         self.undo_stack.append(self._snap())
         self.redo_stack.clear()
-        for a, b, points, layers in edits:
-            self.session.set_path(a, b, points, layers)
+        for e in edits:
+            a, b, points, layers = e[:4]
+            widths = e[4] if len(e) > 4 else None
+            if widths is None:
+                old = self.session.path_widths(a, b)
+                widths = old if len(old) == len(points) + 1 else []
+            self.session.set_path(a, b, points, layers, widths)
         self._paths_changed()
 
     # ---- properties ----
@@ -481,6 +488,10 @@ class MainWindow(QMainWindow):
                 [Field("net", "Net", values=[l.net for _, l, _ in objs]),
                  Field("ends", "From / to", values=[self.line_ends(l) for _, l, _ in objs]),
                  Field("layer", "Layer", "choice", layers, self.layer_choices(layers)),
+                 Field("seg_width", "Width", "choice", [l.seg_widths()[i] for _, l, i in objs],
+                       self.seg_width_choices()),
+                 Field("width_mm", "Width, mm", "float",
+                       [round(self.view.seg_width(l.net, l.seg_widths()[i]), 4) for _, l, i in objs], editable=False),
                  self._width_field([l.net for _, l, _ in objs]),
                  Field("length", "Length, mm", "float", lengths, editable=False)] + self._net_route_fields(objs))
             return
@@ -536,6 +547,8 @@ class MainWindow(QMainWindow):
                 if value:
                     act.setIcon(swatch_icon(self._layer_color(value)))
                 act.triggered.connect(lambda _=False, value=value: self.edit_property("layer", value))
+            self._seg_width_menu(menu, [v.lines[v.index[o[1]]].seg_widths()[o[2]] for o in group],
+                                 "Width (all of them)")
             if len(gnets) == 1:
                 menu.addSeparator()
                 self._clear_actions(menu, l.net)
@@ -568,9 +581,28 @@ class MainWindow(QMainWindow):
             if value:
                 a.setIcon(swatch_icon(self._layer_color(value)))
             a.triggered.connect(lambda _=False, value=value: self.set_segment_layer(key, s, value))
+        self.view.set_selection([l.net], [("seg", key, s)])     # the width below goes to this segment
+        self._seg_width_menu(menu, [l.seg_widths()[s]], "Width")
         menu.addSeparator()
         self._clear_actions(menu, l.net)
         return menu
+
+    def _seg_width_menu(self, menu, current, title):
+        """A 'Width' submenu for the picked segments: (net) or a width class; checked when all share it."""
+        sub = menu.addMenu(title)
+        cur = set(current)
+        for value, text in self.seg_width_choices():
+            a = sub.addAction(text)
+            a.setCheckable(True); a.setChecked(cur == {value})
+            a.triggered.connect(lambda _=False, value=value: self.edit_property("seg_width", value))
+        sub.addSeparator()
+        sub.addAction("Edit width classes...", lambda: self.top_tabs.setCurrentWidget(self.defines))
+
+    def seg_width_choices(self):
+        """[(value, text)] for a segment's width: "" = its net's class, then every width class."""
+        ses = self.session
+        return [("", "(net)   the net's width class")] + \
+               [(n, f"{n}   {ses.class_width(n):.3f} mm") for n in ses.width_class_names()]
 
     def _clear_actions(self, menu, net):
         """Clear layers of the net (points stay) and Clear net (all of it); off when there is nothing."""
@@ -579,8 +611,8 @@ class MainWindow(QMainWindow):
         lay.setEnabled(any(any(x.seg_layers()) for x in mine))
         lay.setToolTip("every segment of the net without a layer; the points stay")
         clear = menu.addAction(f"Clear net {net}", lambda: self.clear_net(net))
-        clear.setEnabled(any(x.mid or any(x.seg_layers()) for x in mine))
-        clear.setToolTip("all its lines straight again: no points, no layers (as KiCad gives them)")
+        clear.setEnabled(any(x.mid or any(x.seg_layers()) or any(x.seg_widths()) for x in mine))
+        clear.setToolTip("all its lines straight again: no points, no layers, no segment widths (as KiCad gives them)")
 
     def clear_net_layers(self, net):
         """Every segment of `net` without a layer; the points stay (one undo step)."""
@@ -591,7 +623,8 @@ class MainWindow(QMainWindow):
 
     def clear_net(self, net):
         """Every line of `net` back to KiCad's straight connection: no points, no layers (one undo step)."""
-        edits = [(x.a, x.b, [], []) for x in self.lines if x.net == net and (x.mid or any(x.seg_layers()))]
+        edits = [(x.a, x.b, [], [], []) for x in self.lines
+                 if x.net == net and (x.mid or any(x.seg_layers()) or any(x.seg_widths()))]
         if edits:
             self.change_paths(edits)        # picked objects that no longer exist drop out of the selection
             self.statusBar().showMessage(f"{net}: {len(edits)} line{'s' if len(edits) > 1 else ''} straight again")
@@ -760,16 +793,18 @@ class MainWindow(QMainWindow):
             if nets and value:
                 self.set_nets_width_class(nets, value)
             return
-        work = {}                                   # line key -> [line, mid, layers]
+        work = {}                                   # line key -> [line, mid, layers, widths]
         for kind, l, i in objs:
-            w = work.setdefault(l.key, [l, list(l.mid), l.seg_layers()])
+            w = work.setdefault(l.key, [l, list(l.mid), l.seg_layers(), l.seg_widths()])
             if kind == "seg" and name == "layer":
                 w[2][i] = value or ""
+            elif kind == "seg" and name == "seg_width":
+                w[3][i] = value or ""
             elif kind == "pt" and name in ("x", "y") and 1 <= i <= len(l.mid):
                 x, y = w[1][i - 1]
                 w[1][i - 1] = (float(value), y) if name == "x" else (x, float(value))
-        edits = [(l.a, l.b, mid, lay) for l, mid, lay in work.values()
-                 if mid != list(l.mid) or lay != l.seg_layers()]
+        edits = [(l.a, l.b, mid, lay, wid) for l, mid, lay, wid in work.values()
+                 if mid != list(l.mid) or lay != l.seg_layers() or wid != l.seg_widths()]
         if edits:
             self.change_paths(edits)
 
@@ -1024,6 +1059,7 @@ class MainWindow(QMainWindow):
         self.view.suppressed_vias = set(ses.suppressed_vias)
         self.view.track_width = ses.track_width
         self.view.width_of = ses.width_of
+        self.view.class_width = ses.class_width
         self.prefs.set_values(ses)
         self._fill_defines()
         self.view.layer_order = [x.ref for x in ses.layers]
@@ -1139,7 +1175,8 @@ class MainWindow(QMainWindow):
         self._fill_defines()
         self.view.track_width = self.session.track_width
         self.view.width_of = self.session.width_of
-        self.view.set_lines(self.view.lines)
+        self.view.class_width = self.session.class_width
+        self.refresh_lines()                            # a class removed / renamed: the segments' widths too
         keep = self.netpick.selected_keys()
         self._fill_pickers()
         self.netpick.select_keys(keep)              # the Nets selection stays

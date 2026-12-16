@@ -42,8 +42,9 @@ def rekey_paths(paths, p, q):
     """Session paths after swapping pads p and q: a line o -> p is now o -> q (and back)."""
     swap = {p: q, q: p}
     out = {}
-    for key, (start, pts, lay) in paths.items():
+    for key, v in paths.items():
+        start, pts, lay, wid = (tuple(v) + ([], []))[:4]
         a, b = key.split("|")
         a2, b2 = swap.get(a, a), swap.get(b, b)
-        out["|".join(sorted((a2, b2)))] = (swap.get(start, start), list(pts), list(lay))
+        out["|".join(sorted((a2, b2)))] = (swap.get(start, start), list(pts), list(lay), list(wid))
     return out

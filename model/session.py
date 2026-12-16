@@ -51,6 +51,7 @@
 #   b = "U6.D7"                        # ... to pad b
 #   points = [[200.0, 85.0], [205.5, 86.3]]   # mm, listed from a
 #   layers = ["F.Cu", "", "B.Cu"]      # per segment from a ("" = none); absent: none
+#   widths = ["", "fine", ""]          # per segment from a: a width class ("" = the net's); absent: all ""
 #
 # A missing or damaged file gives an empty session (the error is kept to be
 # shown); the program must start anyway.
@@ -130,7 +131,7 @@ class Session:
     layers_set: bool = False                             # False: not chosen yet (the window puts copper in)
     swaps: list = field(default_factory=list)            # [(pad a, pad b)], in order (see model/swaps.py)
     suppressed_vias: dict = field(default_factory=dict)  # KiCad vias switched off: "x,y" -> net (info)
-    paths: dict = field(default_factory=dict)            # path_key(a, b) -> (a, [(x, y), ...], [layer per segment])
+    paths: dict = field(default_factory=dict)            # path_key(a, b) -> (a, [(x, y)...], [layer], [width class]) per segment
     path: str = ""
     error: str = ""
 
@@ -230,6 +231,17 @@ class Session:
         if name in self.width_classes:
             del self.width_classes[name]
             self.net_width = {n: c for n, c in self.net_width.items() if c != name}
+            self._map_seg_widths(lambda c: "" if c == name else c)
+
+    def _map_seg_widths(self, f):
+        """Every kept segment width class through f (a removed class: "", a renamed one: the new name)."""
+        for key, v in list(self.paths.items()):
+            a, pts, lay, wid = (tuple(v) + ([],))[:4]
+            wid = [f(c) for c in wid]
+            if pts or any(lay) or any(wid):
+                self.paths[key] = (a, pts, lay, wid)
+            else:
+                del self.paths[key]
 
     def rename_width_class(self, old, new):
         new = new.strip()
@@ -242,6 +254,7 @@ class Session:
             return err
         self.width_classes = {(new if k == old else k): v for k, v in self.width_classes.items()}
         self.net_width = {n: (new if c == old else c) for n, c in self.net_width.items()}
+        self._map_seg_widths(lambda c: new if c == old else c)
         return ""
 
     def set_class_width(self, name, width):
@@ -358,20 +371,30 @@ class Session:
         self.fps.set_visible(ref, visible)
 
     # ---- paths ----
-    def set_path(self, a, b, points, layers=None):
-        """The points of the line a -> b (listed from a) and its segments' layers;
-        no points and no layer = a plain straight line again (nothing kept)."""
+    def set_path(self, a, b, points, layers=None, widths=None):
+        """The points of the line a -> b (listed from a), its segments' layers and width classes;
+        no points, no layer and no width = a plain straight line again (nothing kept)."""
         key = "|".join(sorted((a, b)))
         n = len(points) + 1
         lay = [str(x or "") for x in (layers or [])][:n]
         lay += [""] * (n - len(lay))
-        if points or any(lay):
-            self.paths[key] = (a, [(round(float(x), 4), round(float(y), 4)) for x, y in points], lay)
+        known = set(self.width_class_names())
+        wid = [str(x or "") if str(x or "") in known else "" for x in (widths or [])][:n]
+        wid += [""] * (n - len(wid))
+        if points or any(lay) or any(wid):
+            self.paths[key] = (a, [(round(float(x), 4), round(float(y), 4)) for x, y in points], lay, wid)
         else:
             self.paths.pop(key, None)
 
+    def path_widths(self, a, b):
+        """The kept segment width classes of the line a -> b, listed from a ([] = none kept)."""
+        v = self.paths.get("|".join(sorted((a, b))))
+        if not v or len(v) < 4:
+            return []
+        return list(v[3]) if v[0] == a else list(reversed(v[3]))
+
     def paths_copy(self):
-        return {k: (v[0], list(v[1]), list(v[2])) for k, v in self.paths.items()}
+        return {k: (v[0], list(v[1]), list(v[2]), list(v[3]) if len(v) > 3 else []) for k, v in self.paths.items()}
 
     # ---- file ----
     @staticmethod
@@ -418,7 +441,7 @@ class Session:
                                  for it in d.get("suppressed_vias", [])}
             for it in d.get("paths", []):
                 s.set_path(str(it["a"]), str(it["b"]), [(float(x), float(y)) for x, y in it.get("points", [])],
-                           [str(x) for x in it.get("layers", [])])
+                           [str(x) for x in it.get("layers", [])], [str(x) for x in it.get("widths", [])])
         except (OSError, ValueError, KeyError, TypeError) as error:     # TOMLDecodeError is a ValueError
             return cls(path=path, error=f"{path}: {error}")
         return s
@@ -449,11 +472,12 @@ class Session:
             x, y = key.split(",")
             out += ["[[suppressed_vias]]", f"x = {x}", f"y = {y}", f"net = {q(self.suppressed_vias[key])}", ""]
         for key in sorted(self.paths):
-            a, pts, lay = self.paths[key]
+            a, pts, lay, wid = (tuple(self.paths[key]) + ([],))[:4]
             other = key.split("|")[1] if key.split("|")[0] == a else key.split("|")[0]
             out += ["[[paths]]", f"a = {q(a)}", f"b = {q(other)}",
                     "points = [" + ", ".join(f"[{x!r}, {y!r}]" for x, y in pts) + "]"] + \
-                   (["layers = [" + ", ".join(q(x) for x in lay) + "]"] if any(lay) else []) + [""]
+                   (["layers = [" + ", ".join(q(x) for x in lay) + "]"] if any(lay) else []) + \
+                   (["widths = [" + ", ".join(q(x) for x in wid) + "]"] if any(wid) else []) + [""]
         return "\n".join(out)
 
     def save(self):

@@ -40,6 +40,7 @@ class Line:
     b: str
     mid: list = field(default_factory=list)      # [(x, y), ...] from a to b
     layers: list = field(default_factory=list)   # per segment, from a: a layer name or "" (none)
+    widths: list = field(default_factory=list)   # per segment, from a: a width class or "" (the net's)
     a_layers: tuple = ()     # the copper layers of pad a / pad b
     b_layers: tuple = ()
 
@@ -54,6 +55,12 @@ class Line:
         """One entry per segment ("" = none), whatever `layers` holds."""
         n = len(self.mid) + 1
         out = [str(x or "") for x in self.layers[:n]]
+        return out + [""] * (n - len(out))
+
+    def seg_widths(self):
+        """One entry per segment ("" = the net's width class)."""
+        n = len(self.mid) + 1
+        out = [str(x or "") for x in self.widths[:n]]
         return out + [""] * (n - len(out))
 
     def point_kinds(self):
@@ -125,11 +132,13 @@ def connection_lines(board, refs, nets=None, paths=None):
             line = Line(net, nc, a.x, a.y, b.x, b.y, f"{a.ref}.{a.number}", f"{b.ref}.{b.number}",
                         a_layers=tuple(a.layers), b_layers=tuple(b.layers))
             if paths and line.key in paths:
-                start, pts, lay = (tuple(paths[line.key]) + ([],))[:3]
+                start, pts, lay, wid = (tuple(paths[line.key]) + ([], []))[:4]
                 fwd = start == line.a
                 line.mid = [tuple(p) for p in (pts if fwd else reversed(pts))]
                 line.layers = list(lay if fwd else reversed(lay))
+                line.widths = list(wid if fwd else reversed(wid))
             line.layers = line.seg_layers()
+            line.widths = line.seg_widths()
             lines.append(line)
     return lines
 
@@ -139,6 +148,18 @@ def insert_point(mid, layers, s, pt):
     """Split segment s at pt: the new point is mid[s]; both halves keep the layer."""
     lay = list(layers) + [""] * (len(mid) + 1 - len(layers))
     return list(mid[:s]) + [tuple(pt)] + list(mid[s:]), lay[:s] + [lay[s]] + lay[s:]
+
+
+def split_values(values, n_mid, s):
+    """A per-segment list after insert_point(s) on a line with n_mid points: segment s split, both keep it."""
+    v = list(values) + [""] * (n_mid + 1 - len(values))
+    return v[:s] + [v[s]] + v[s:]
+
+
+def join_values(values, n_mid, i):
+    """A per-segment list after remove_point(i): segments i and i+1 one (the first's value, else the second's)."""
+    v = list(values) + [""] * (n_mid + 1 - len(values))
+    return v[:i] + [v[i] or v[i + 1]] + v[i + 2:]
 
 
 def remove_point(mid, layers, i):
