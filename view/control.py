@@ -232,7 +232,10 @@ def _line_info(window, l):
         if sh:
             a_, s_, c_, off = (tuple(sh.params or ()) + (0, 0, 0, 0))[:4]
             tune = {"kind": sh.kind, "amplitude": a_, "spacing": s_, "corner": c_, "suppressed": bool(off),
-                    "added": _r(sh.added), "status": sh.status}
+                    "added": _r(sh.added), "status": sh.status,
+                    "box": {"along": sh.box["along"], "across": sh.box["across"],
+                            "corners": [list(p) for p in sh.box["corners"]], "bounds": sh.box["bounds"]}
+                    if sh.box else None}
             if sh.kind == "pair":
                 tune.update({"link": sh.link, "partner": list(sh.partner) if sh.partner else None,
                              "skew": _r(sh.skew), "pair_mode": sh.status == "treat"})

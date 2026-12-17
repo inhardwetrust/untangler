@@ -698,6 +698,14 @@ class MainWindow(QMainWindow):
                     info.append(f"{sh.link}: with {other} seg {sh.partner[1] + 1}" +
                                 (f", skew {sh.skew:+.3f} mm" if not sh.status else ""))
             out.append(Field("tune_pair", "Pair", values=["; ".join(dict.fromkeys(info)) or "-"]))
+        boxes = [sh.box for sh in shapes if sh and sh.box]
+        if boxes:                                   # the room it takes (a pair's halves: one area)
+            u = list({id(b): b for b in boxes}.values())
+            out.append(Field("tune_box", "Meander area", values=["; ".join(dict.fromkeys(
+                f"{b['along']:.2f} x {b['across']:.2f} mm" for b in u))]))
+            out.append(Field("tune_bounds", "Area bounds", values=["; ".join(dict.fromkeys(
+                "x {:.2f}..{:.2f}, y {:.2f}..{:.2f}".format(b["bounds"][0], b["bounds"][2], b["bounds"][1],
+                                                          b["bounds"][3]) for b in u))]))
         st = [sh.status for sh in shapes if sh and sh.status not in ("", "off")]
         if st:
             out.append(Field("tune_status", "Meander status", values=st))

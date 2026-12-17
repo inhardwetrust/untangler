@@ -34,6 +34,12 @@
 # "treat"), and comes back as it was when the mode is left. An end on a pad
 # cannot move: such a pair cannot enter the mode.
 #
+# The meander's area (Shape.box): the rectangle along the segment (a pair:
+# along its centre line) that the meander's copper takes, legs and track
+# width included, clearance not; known also while it is not drawn
+# (suppressed, pair mode, broken by the ends' gap), so one sees what room it
+# needs before turning it on. None when it does not fit.
+#
 # resolve() gives {(line key, segment): Shape}, only for tuned segments.
 
 import math
@@ -53,6 +59,7 @@ class Shape:
     params: tuple = None            # (amplitude, spacing, corner, off)
     skew: float = 0.0               # pair: this line's tuned segment minus the partner's (mm)
     flip: bool = False              # pair: the partner runs the other way (its end meets this start)
+    box: dict = None                # the meander's area (see meander_box), None: does not fit
 
     @property
     def meander(self):
@@ -128,20 +135,49 @@ def offset_polyline(pts, d):
     return out
 
 
-def _single(seg, t):
+def meander_box(c0, c1, polylines, half):
+    """The rectangle the meander's copper takes, in the frame of c0 -> c1: along, from the first to
+    the last point leaving the straight run (rounded corners leave it before the first leg), across,
+    all of it; widened by `half` (half a track). polylines: the meander's lines (a pair: both),
+    straight when it does not fit. {"along", "across": its size (mm), "corners": 4 (x, y),
+    "bounds": [x min, y min, x max, y max]}, or None (does not fit)."""
+    L = math.hypot(c1[0] - c0[0], c1[1] - c0[1])
+    if L < 1e-9:
+        return None
+    ux, uy = (c1[0] - c0[0]) / L, (c1[1] - c0[1]) / L
+    us, vs = [], []
+    for pts in polylines:
+        uv = [((x - c0[0]) * ux + (y - c0[1]) * uy, (x - c0[0]) * -uy + (y - c0[1]) * ux) for x, y in pts]
+        run = uv[0][1]
+        legs = [u for u, v in uv if abs(v - run) > 1e-6]
+        if not legs:
+            return None
+        us += legs; vs += [v for _, v in uv]
+    u0, u1, v0, v1 = min(us) - half, max(us) + half, min(vs) - half, max(vs) + half
+    r = lambda x: round(x, 4)
+    corners = [(r(c0[0] + ux * u - uy * v), r(c0[1] + uy * u + ux * v)) for u, v in
+               ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
+    xs, ys = [p[0] for p in corners], [p[1] for p in corners]
+    return {"along": r(u1 - u0), "across": r(v1 - v0), "corners": corners,
+            "bounds": [min(xs), min(ys), max(xs), max(ys)]}
+
+
+def _single(seg, t, w=0.0):
     x0, y0, x1, y1 = seg
     a, s, c, off = t
-    if off:
-        return Shape([(x0, y0), (x1, y1)], 0.0, "single", "off", params=t)
     pts = meander_points(x0, y0, x1, y1, a, s, c)
+    box = meander_box((x0, y0), (x1, y1), [pts], w / 2)     # known also while suppressed
+    if off:
+        return Shape([(x0, y0), (x1, y1)], 0.0, "single", "off", params=t, box=box)
     st = "" if len(pts) > 2 else "does not fit"
-    return Shape(pts, polyline_length(pts) - _seg_len(*seg), "single", st, params=t)
+    return Shape(pts, polyline_length(pts) - _seg_len(*seg), "single", st, params=t, box=box)
 
 
 def resolve(lines, pair_tunes, diff_pairs, tolerance, width):
     """{(line key, segment): Shape} of every tuned segment.
     diff_pairs: [(net p, net n, gap)]; width(net, width class) -> mm."""
     out = {}
+    boxes = {}                              # pair link id -> its area
     members = {}                            # link id -> [(line, s)]
     for l in lines:
         segs = l.segments()
@@ -151,7 +187,7 @@ def resolve(lines, pair_tunes, diff_pairs, tolerance, width):
             if is_pair(t):
                 members.setdefault(t, []).append((l, s))
             else:
-                out[(l.key, s)] = _single(segs[s], params(t))
+                out[(l.key, s)] = _single(segs[s], params(t), width(l.net, l.seg_widths()[s]))
     gap_of = {}
     for p, n, g in diff_pairs:
         gap_of[frozenset((p, n))] = g
@@ -182,16 +218,25 @@ def resolve(lines, pair_tunes, diff_pairs, tolerance, width):
         flip = _flip(la.segments()[sa], lb.segments()[sb])
         if flip:                            # b runs the other way: work with it turned
             b0x, b0y, b1x, b1y = b1x, b1y, b0x, b0y
+        wa = width(la.net, la.seg_widths()[sa])
+        wb = width(lb.net, lb.seg_widths()[sb])
+        cd = gap + (wa + wb) / 2            # centre to centre
+        c0 = ((a0x + b0x) / 2, (a0y + b0y) / 2)
+        c1 = ((a1x + b1x) / 2, (a1y + b1y) / 2)
+        A, S, C, off = t[:4]
+        r = C / 100 * S / 2
+        if 0 < r < cd / 2:                  # the inner line needs a radius >= 0
+            C = min(100.0, cd / 2 / (S / 2) * 100)
+        centre = meander_points(c0[0], c0[1], c1[0], c1[1], A, S, C)
+        # its area, known also while not drawn (pair mode, suppressed, broken by the ends' gap)
+        boxes[link] = meander_box(c0, c1, [offset_polyline(centre, cd / 2), offset_polyline(centre, -cd / 2)],
+                                  max(wa, wb) / 2) if len(centre) > 2 else None
         if t[4]:                            # pair mode: straight, the twins move together
             out[(la.key, sa)] = straight(la, sa, "treat", pa, flip)
             out[(lb.key, sb)] = straight(lb, sb, "treat", pb, flip)
             continue
-        wa = width(la.net, la.seg_widths()[sa])
-        wb = width(lb.net, lb.seg_widths()[sb])
-        cd = gap + (wa + wb) / 2            # centre to centre
         e0 = math.hypot(a0x - b0x, a0y - b0y) - (wa + wb) / 2
         e1 = math.hypot(a1x - b1x, a1y - b1y) - (wa + wb) / 2
-        A, S, C, off = t[:4]
         if e0 > gap + tolerance + 1e-9 or e1 > gap + tolerance + 1e-9:
             why = f"the ends are {e0:.3f} / {e1:.3f} mm apart (gap {gap:.3f} + {tolerance:.3f})"
         elif S < gap + cd + max(wa, wb) - 1e-9:
@@ -204,17 +249,11 @@ def resolve(lines, pair_tunes, diff_pairs, tolerance, width):
             out[(la.key, sa)] = straight(la, sa, "off", pa)
             out[(lb.key, sb)] = straight(lb, sb, "off", pb)
             continue
-        c0 = ((a0x + b0x) / 2, (a0y + b0y) / 2)
-        c1 = ((a1x + b1x) / 2, (a1y + b1y) / 2)
-        r = C / 100 * S / 2
-        if 0 < r < cd / 2:                  # the inner line needs a radius >= 0
-            C = min(100.0, cd / 2 / (S / 2) * 100)
         L = math.hypot(c1[0] - c0[0], c1[1] - c0[1])
         if meander_steps(L, S) < 1 or L < 1e-9:
             out[(la.key, sa)] = straight(la, sa, "does not fit", pa)
             out[(lb.key, sb)] = straight(lb, sb, "does not fit", pb)
             continue
-        centre = meander_points(c0[0], c0[1], c1[0], c1[1], A, S, C)
         ux, uy = (c1[0] - c0[0]) / L, (c1[1] - c0[1]) / L
         left = (a0x - c0[0]) * -uy + (a0y - c0[1]) * ux > 0     # a on the centre line's left
         da = cd / 2 if left else -cd / 2
@@ -228,6 +267,9 @@ def resolve(lines, pair_tunes, diff_pairs, tolerance, width):
                                   skew=la_len - lb_len, flip=flip)
         out[(lb.key, sb)] = Shape(pb_pts, lb_len - _seg_len(*lb.segments()[sb]), "pair", "", pb, link, t,
                                   skew=lb_len - la_len, flip=flip)
+    for sh in out.values():                 # a pair's two halves: one area
+        if sh.kind == "pair" and sh.link in boxes:
+            sh.box = boxes[sh.link]
     return out
 
 

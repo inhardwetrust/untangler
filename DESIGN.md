@@ -166,6 +166,14 @@ Two parts, a splitter:
     the link on the first half only. Clear net drops the links of its
     segments (the other halves too). One shape source for all: the view
     draws `resolve()`'s polylines, lengths everywhere use them.
+  - **Meander area** (Properties "Meander area" along x across, "Area
+    bounds" x / y min..max; control `routes` tune.box: along, across, 4
+    corners, bounds): the rectangle the meander's copper takes, along the
+    segment (a pair: its centre line; both lines in one area), legs and
+    track width included, clearance not. Measured on the real meander
+    (rounded turns leave the run before the first leg), and known also
+    while not drawn (suppressed, pair mode, broken by the ends' gap), to
+    see the room it needs. Not drawn on the canvas (numbers only).
   - **Pair mode** ("Treat as pair: yes" in Properties, "Treat as pair" /
     "Leave pair mode" in the menu of a paired segment): the two segments
     are one pair track. Turning it on moves their four ends exactly to the
