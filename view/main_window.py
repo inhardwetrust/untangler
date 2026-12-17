@@ -690,9 +690,10 @@ class MainWindow(QMainWindow):
             if all(isinstance(t, str) for t in tunes):
                 out.append(Field("tune_treat", "Treat as pair", "choice", ["on" if p[4] else "" for p in ps],
                                  [("", "no"), ("on", "yes: aligned, the twins move together")]))
-        elif self._pairable(objs) and not any(tunes):     # two bare halves of a diff pair: the mode at once
+        if self._pairable(objs) and not any(isinstance(t, str) for t in tunes):   # not paired yet: the mode at once
             out.append(Field("tune_treat", "Treat as pair", "choice", ["" for _ in objs],
-                             [("", "no"), ("on", "yes: aligned, the twins move together (no meander)")]))
+                             [("", "no"), ("on", "yes: aligned, the twins move together (no meander" +
+                                             ("; their own meanders replaced)" if any(tunes) else ")"))]))
         shapes = [self.shapes.get((l.key, i)) for _, l, i in objs]
         if any(sh and sh.kind == "pair" for sh in shapes):
             info = []
@@ -726,7 +727,7 @@ class MainWindow(QMainWindow):
         add.setEnabled(not all(tunes))
         pair = menu.addAction("Pair meander (the two segments together)", lambda: self.edit_property("tune", "pair"))
         pair.setEnabled(self._pairable(objs))
-        if self._pairable(objs) and not any(tunes):
+        if self._pairable(objs) and not any(isinstance(t, str) for t in tunes):
             menu.addAction("Treat as pair (aligned, both move together; no meander)",
                            lambda: self.edit_property("tune_treat", "on"))
         ps = [params(t, self.session.pair_tunes) for t in tunes]
@@ -981,7 +982,8 @@ class MainWindow(QMainWindow):
         of a diff pair, share one: a segment's old pair is undone, its other half loses it); tune_amp /
         tune_spacing / tune_corner / tune_bias (a pair's goes to its link); tune_off "off" / "" (suppressed
         or not)."""
-        if name == "tune_treat" and value and len(segs) == 2 and not any(l.seg_tunes()[i] for l, i in segs):
+        if name == "tune_treat" and value and len(segs) == 2 and \
+                not any(isinstance(l.seg_tunes()[i], str) for l, i in segs):     # not paired yet
             return self._bare_pair_mode(segs)
         table = dict(self.session.pair_tunes)
         work = {}                                   # line key -> [line, tunes]
@@ -1058,8 +1060,9 @@ class MainWindow(QMainWindow):
             self.change_paths(edits, pair_tunes=table)
 
     def _bare_pair_mode(self, segs):
-        """Pair mode on two segments of a diff pair with no meander: a pair link made for it, its meander
-        suppressed (left the mode: still paired, no meander drawn), the ends aligned; one undo step."""
+        """Pair mode on two segments of a diff pair not paired yet (no meander, or their own ones, which go):
+        a pair link made for it, its meander suppressed (left the mode: still paired, no meander drawn),
+        the ends aligned; one undo step."""
         if not self._pairable([("seg", l, i) for l, i in segs]):
             self.statusBar().showMessage("treat as pair takes two segments, one of each net of a diff pair")
             return

@@ -195,6 +195,19 @@ check(w.shapes[(k1, 1)].status == "off" and not w.shapes[(k1, 1)].meander, "bare
 w.undo(); w.undo(); app.processEvents()
 check(not line(P1).seg_tunes()[1] and not line(N1).seg_tunes()[1] and lk not in w.session.pair_tunes,
       "bare pair: undo back to no link")
+# two single meanders of a diff pair: Treat as pair too, they give way to a suppressed pair link
+v.set_selection([P1, N1], [("seg", k1, 1), ("seg", k2, 1)])
+w.edit_property("tune", "on"); app.processEvents()
+check(all(isinstance(line(n).seg_tunes()[1], tuple) for n in (P1, N1)), "two single meanders")
+check("tune_treat" in [f.name for f in w._tune_fields([("seg", line(P1), 1), ("seg", line(N1), 1)])],
+      "two single meanders: Treat as pair offered")
+n_undo = len(w.undo_stack)
+w.edit_property("tune_treat", "on"); app.processEvents()
+lk = line(P1).seg_tunes()[1]
+check(isinstance(lk, str) and line(N1).seg_tunes()[1] == lk and w.session.pair_tunes[lk][3:5] == (1.0, 1.0)
+      and len(w.undo_stack) == n_undo + 1, "two single meanders: one pair link, suppressed, in the mode, one undo step")
+w.undo(); app.processEvents()
+check(all(isinstance(line(n).seg_tunes()[1], tuple) for n in (P1, N1)), "undo: the single meanders back")
 v.set_selection([P1, N1], [("seg", k1, 0), ("seg", k2, 0)])
 w.edit_property("tune_treat", "on"); app.processEvents()
 check(not line(P1).seg_tunes()[0] and "pad" in w.statusBar().currentMessage(), "bare pair at a pad: refused, no link left")
