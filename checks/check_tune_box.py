@@ -1,6 +1,7 @@
 # check_tune_box.py — the meander's area (Shape.box): the drawn copper (points +- half a track, a
 # pair's both lines) fills it exactly along and across, single and pair, square and round; known
-# while suppressed / in pair mode; None when it does not fit; Properties and the control channel.
+# while suppressed / in pair mode; None when it does not fit; Properties and the control channel;
+# the first open uses the session's widths (measured = drawn, as after a refresh).
 
 import json
 import math
@@ -109,6 +110,15 @@ r = c.answer(json.dumps({"token": tok, "command": "routes", "args": {"key": kp}}
 b = r["result"][0]["segments"][1]["tune"]["box"]
 check(b and len(b["corners"]) == 4 and len(b["bounds"]) == 4 and b["across"] == sp.box["across"], f"control: box {b}")
 c.close()
+
+# the first open measures the meanders with the session's widths (not the defaults): equal to a refresh
+w.session.track_width = 0.15; w.session.save(); w.close(); app.processEvents()
+w = MainWindow(os.path.join(tmp, "b.kicad_pro"), use_live=False); w.show(); app.processEvents()
+first = {k: (round(sh.added, 6), sh.box) for k, sh in w.shapes.items()}
+w.refresh(); app.processEvents()
+again = {k: (round(sh.added, 6), sh.box) for k, sh in w.shapes.items()}
+check(first and first == again, f"first open = refresh (track width 0.15): {sorted(first.values())[:1]}")
+check(w.shapes is w.view.shapes, "one set of shapes: measured = drawn")
 w.close()
 shutil.rmtree(tmp, ignore_errors=True)
 print("OK" if not fails else f"{len(fails)} FAILED")

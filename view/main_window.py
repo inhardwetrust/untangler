@@ -1304,6 +1304,12 @@ class MainWindow(QMainWindow):
     def refresh(self, fit=False):
         board, ses = self.board, self.session
         self._fill_pickers()
+        # the widths and the pairs first: the meanders (_compute_lines -> resolve) need them
+        self.view.track_width = ses.track_width
+        self.view.width_of = ses.width_of
+        self.view.class_width = ses.class_width
+        self.view.via_params = ses.via_params
+        self._apply_pairs()
         all_lines = self._compute_lines()
         self._fill_classes(all_lines)
         self._fill_numbers()
@@ -1311,11 +1317,6 @@ class MainWindow(QMainWindow):
         self.view.layer_colors = self.layer_colors()
         self.view.shown_layers = set(ses.layers_shown())
         self.view.suppressed_vias = set(ses.suppressed_vias)
-        self.view.track_width = ses.track_width
-        self.view.width_of = ses.width_of
-        self.view.class_width = ses.class_width
-        self.view.via_params = ses.via_params
-        self._apply_pairs()
         self._fill_pairs()
         self.prefs.set_values(ses)
         self._fill_defines()
@@ -1341,8 +1342,15 @@ class MainWindow(QMainWindow):
         self.pairs = crossing_pairs(self.lines)
         self.table = crossing_table(self.lines, self.pairs)
         self.view.pair_tunes = ses.pair_tunes
-        self.shapes = resolve(self.lines, ses.pair_tunes, self._dp_list(), ses.dp_tolerance, self.view.seg_width)
+        # one set of shapes, the view's: what is drawn is what is measured (set_lines / build redo it)
+        self.view.shapes = resolve(self.lines, ses.pair_tunes, self._dp_list(), ses.dp_tolerance,
+                                   self.view.seg_width)
         return all_lines
+
+    @property
+    def shapes(self):
+        """{(line key, segment): tuning.Shape}: the meanders as drawn (the view's, the single source)."""
+        return self.view.shapes
 
     def _dp_list(self):
         return [(p, n, gap) for _, p, n, gap in self.session.diff_pairs if p and n]
