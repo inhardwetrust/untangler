@@ -33,7 +33,7 @@ from kicad.live import LiveError, load_live, open_board_for
 from kicad.schematic import Schematic, SchematicError
 from kicad.pcbfile import load_pcb
 from model.connections import connection_lines, crossing_pairs, crossing_table
-from model.tuning import TUNE_KEYS, align, pair_mode_error, params, resolve, single_entry
+from model.tuning import TUNE_KEYS, align, has_meander, link_norm, members, params, resolve, single_entry
 from model.session import DEFAULT_CLASS, TRACK_WIDTH_MIN, VIA_PARAMS, SandboxItem, Session, tune_error, tune_norm
 from model.swaps import apply_swaps, final_nets, rekey_paths
 from view.sandbox_view import LINE_DEFAULT, SandboxView
@@ -566,7 +566,7 @@ class MainWindow(QMainWindow):
 
     def segment_menu(self, key, s):
         """The right-click menu of one segment: its layer to choose (the current one checked).
-        Several segments get their layer in Properties. On a picked pair: the swap."""
+        Several segments get their layer in Properties. On a picked pair: the swap, then pair / meander."""
         k = self.view.index.get(key)
         menu = QMenu(self)
         if k is None:
@@ -610,6 +610,7 @@ class MainWindow(QMainWindow):
                     menu.addAction(text, lambda p=p, q=q: self.do_swap(p, q))
                     r = menu.addAction(text + " and reset", lambda p=p, q=q: self.do_swap(p, q, reset=True))
                     r.setToolTip("the swap, then both nets straight: no points, no layers")
+            self._tune_menu(menu, [(o[0], v.lines[v.index[o[1]]], o[2]) for o in pair])   # pair, meander
             return menu
         l = self.view.lines[k]
         cur = l.seg_layers()[s]
@@ -667,16 +668,18 @@ class MainWindow(QMainWindow):
         return len(nets) == 2 and any(frozenset((p, n)) == nets for p, n, _ in self._dp_list())
 
     def _tune_fields(self, objs):
-        """Meander (none / its own / a pair's) for the picked segments; amplitude, spacing, corner and
-        suppressed when all of them have one; a pair's other half, status and skew."""
+        """Paired (yes / no), Meander (none / on: its own, or its pair's on both); amplitude, spacing,
+        corner, bias and suppressed when all of them have a meander; a pair's other half, status, skew."""
         tunes = [l.seg_tunes()[i] for _, l, i in objs]
-        mode = ["pair" if isinstance(t, str) else "on" if t else "" for t in tunes]
-        choices = [("", "(none)"), ("on", "meander")]
-        if self._pairable(objs) or "pair" in mode:
-            choices.append(("pair", "pair meander (both)"))
-        out = [Field("tune", "Meander", "choice", mode, choices)]
+        links = [isinstance(t, str) for t in tunes]
+        out = []
+        if any(links) or self._pairable(objs):
+            out.append(Field("paired", "Paired", "choice", ["on" if k else "" for k in links],
+                             [("", "no"), ("on", "yes: aligned, the two move together")]))
         ps = [params(t, self.session.pair_tunes) for t in tunes]
-        if ps and all(ps):
+        out.append(Field("tune", "Meander", "choice", ["on" if has_meander(p) else "" for p in ps],
+                         [("", "(none)"), ("on", "meander (paired: one on both)")]))
+        if ps and all(has_meander(p) for p in ps):
             out += [Field("tune_amp", "Amplitude, mm", "float", [p[0] for p in ps],
                           step=0.05, lo=TRACK_WIDTH_MIN, hi=50.0),
                     Field("tune_spacing", "Spacing, mm", "float", [p[1] for p in ps],
@@ -687,13 +690,6 @@ class MainWindow(QMainWindow):
                           fmt="{:.0f}", step=10, lo=-100.0, hi=100.0, decimals=0),
                     Field("tune_off", "Suppress", "choice", ["off" if p[3] else "" for p in ps],
                           [("", "no (meander shown)"), ("off", "yes (straight, kept)")])]
-            if all(isinstance(t, str) for t in tunes):
-                out.append(Field("tune_treat", "Treat as pair", "choice", ["on" if p[4] else "" for p in ps],
-                                 [("", "no"), ("on", "yes: aligned, the twins move together")]))
-        if self._pairable(objs) and not any(isinstance(t, str) for t in tunes):   # not paired yet: the mode at once
-            out.append(Field("tune_treat", "Treat as pair", "choice", ["" for _ in objs],
-                             [("", "no"), ("on", "yes: aligned, the twins move together (no meander" +
-                                             ("; their own meanders replaced)" if any(tunes) else ")"))]))
         shapes = [self.shapes.get((l.key, i)) for _, l, i in objs]
         if any(sh and sh.kind == "pair" for sh in shapes):
             info = []
@@ -718,29 +714,25 @@ class MainWindow(QMainWindow):
         return out
 
     def _tune_menu(self, menu, objs):
-        """Meander actions for the picked segments (right click)."""
+        """Pair and meander actions for the picked segments (right click)."""
         tunes = [l.seg_tunes()[i] for _, l, i in objs]
+        links = [t for t in tunes if isinstance(t, str)]
         a, sp, cr = self.session.tune_default
-        menu.addSection("Length tuning")
+        menu.addSection("Pair / length tuning")
+        if self._pairable(objs) and not (len(links) == 2 and links[0] == links[1]):
+            menu.addAction("Pair (aligned, the two move together)", lambda: self.edit_property("paired", "on"))
+        if links:
+            menu.addAction("Unpair (its meander goes)", lambda: self.edit_property("paired", ""))
+        ps = [params(t, self.session.pair_tunes) for t in tunes]
         add = menu.addAction(f"Add meander  (amplitude {a:.2f}, spacing {sp:.2f} mm, corner {cr:.0f} %)",
                              lambda: self.edit_property("tune", "on"))
-        add.setEnabled(not all(tunes))
-        pair = menu.addAction("Pair meander (the two segments together)", lambda: self.edit_property("tune", "pair"))
-        pair.setEnabled(self._pairable(objs))
-        if self._pairable(objs) and not any(isinstance(t, str) for t in tunes):
-            menu.addAction("Treat as pair (aligned, both move together; no meander)",
-                           lambda: self.edit_property("tune_treat", "on"))
-        ps = [params(t, self.session.pair_tunes) for t in tunes]
-        if any(ps):
-            off = all(p and p[3] for p in ps)
+        add.setEnabled(not all(has_meander(p) for p in ps))
+        if any(has_meander(p) for p in ps):
+            off = all(p and p[3] for p in ps if has_meander(p))
             menu.addAction("Show meander" if off else "Suppress meander (straight, kept)",
                            lambda: self.edit_property("tune_off", "" if off else "off"))
-        if ps and all(isinstance(t, str) for t in tunes):
-            on = all(p and p[4] for p in ps)
-            menu.addAction("Leave pair mode" if on else "Treat as pair (aligned, both move together)",
-                           lambda: self.edit_property("tune_treat", "" if on else "on"))
         rm = menu.addAction("Remove meander", lambda: self.edit_property("tune", ""))
-        rm.setEnabled(any(tunes))
+        rm.setEnabled(any(has_meander(p) for p in ps))
 
     def _seg_width_menu(self, menu, current, title):
         """A 'Width' submenu for the picked segments: (net) or a width class; checked when all share it."""
@@ -956,7 +948,7 @@ class MainWindow(QMainWindow):
             if nets and value:
                 self.set_nets_width_class(nets, value)
             return
-        if name == "tune" or name in TUNE_KEYS:
+        if name in ("tune", "paired") or name in TUNE_KEYS:
             return self.edit_tunes([(l, i) for k, l, i in objs if k == "seg"], name, value)
         work = {}                                   # line key -> [line, mid, layers, widths, vias, tunes]
         for kind, l, i in objs:
@@ -977,14 +969,12 @@ class MainWindow(QMainWindow):
             self.change_paths(edits)
 
     def edit_tunes(self, segs, name, value):
-        """Meanders of segments [(line, index)] in one undo step:
-        tune "" (none) / "on" (its own, the Project's default) / "pair" (the two segments, one of each net
-        of a diff pair, share one: a segment's old pair is undone, its other half loses it); tune_amp /
-        tune_spacing / tune_corner / tune_bias (a pair's goes to its link); tune_off "off" / "" (suppressed
-        or not)."""
-        if name == "tune_treat" and value and len(segs) == 2 and \
-                not any(isinstance(l.seg_tunes()[i], str) for l, i in segs):     # not paired yet
-            return self._bare_pair_mode(segs)
+        """Pairs and meanders of segments [(line, index)] in one undo step:
+        paired "on" (the two segments, one of each net of a diff pair, become a pair: aligned, they move
+        together; a segment's old pair is undone, their own meanders go) / "" (unpaired, the pair's meander
+        goes); tune "" (none) / "on" (its own, the Project's default; a paired segment: the pair's, on
+        both) / "pair" (paired + the pair's meander on, at once); tune_amp / tune_spacing / tune_corner /
+        tune_bias (a pair's goes to its link); tune_off "off" / "" (suppressed or not)."""
         table = dict(self.session.pair_tunes)
         work = {}                                   # line key -> [line, tunes]
         get = lambda l: work.setdefault(l.key, [l, l.seg_tunes()])[1]
@@ -998,93 +988,100 @@ class MainWindow(QMainWindow):
                             tn[j] = None
             table.pop(link, None)
 
-        d = tuple(self.session.tune_default) + (0.0,)
-        if name == "tune" and value == "pair":
+        d = tuple(self.session.tune_default)
+        new_pair = {}                               # link -> [(line, s)]: to align
+        if name == "paired" and value or name == "tune" and value == "pair":
             if not self._pairable([("seg", l, i) for l, i in segs]):
-                self.statusBar().showMessage("a pair meander takes two segments, one of each net of a diff pair")
+                self.statusBar().showMessage("a pair takes two segments, one of each net of a diff pair")
                 return
             (la, ia), (lb, ib) = segs
             ta, tb = la.seg_tunes()[ia], lb.seg_tunes()[ib]
             if isinstance(ta, str) and ta == tb:
-                return                              # already this pair
-            for t in (ta, tb):
+                link = ta                           # already this pair
+            else:
+                for t in (ta, tb):
+                    if isinstance(t, str):
+                        unlink(t)
+                gap = next(g for p, n, g in self._dp_list() if {p, n} == {la.net, lb.net})
+                wa = self.view.seg_width(la.net, la.seg_widths()[ia])
+                wb = self.view.seg_width(lb.net, lb.seg_widths()[ib])
+                need = gap + gap + (wa + wb) / 2 + max(wa, wb)        # two lines and the gap per leg
+                link = self.session.new_pair_tune_id()
+                while link in table:
+                    link = "PM" + str(int(link[2:]) + 1)
+                table[link] = (d[0], max(d[1], math.ceil(need * 100 - 1e-6) / 100), d[2], 0.0, 0.0, 0.0)
+                get(la)[ia] = link
+                get(lb)[ib] = link
+                new_pair[link] = [(la, ia), (lb, ib)]
+            if name == "tune":                      # the pair's meander on
+                p = list(link_norm(table[link])); p[4] = 1.0; table[link] = tuple(p)
+        elif name == "paired":
+            for l, i in segs:
+                t = get(l)[i]
                 if isinstance(t, str):
                     unlink(t)
-            gap = next(g for p, n, g in self._dp_list() if {p, n} == {la.net, lb.net})
-            wa = self.view.seg_width(la.net, la.seg_widths()[ia])
-            wb = self.view.seg_width(lb.net, lb.seg_widths()[ib])
-            need = gap + gap + (wa + wb) / 2 + max(wa, wb)        # two lines and the gap per leg
-            link = self.session.new_pair_tune_id()
-            while link in table:
-                link = "PM" + str(int(link[2:]) + 1)
-            table[link] = (d[0], max(d[1], math.ceil(need * 100 - 1e-6) / 100), d[2], 0.0, 0.0)
-            get(la)[ia] = link
-            get(lb)[ib] = link
         else:
             for l, i in segs:
                 t = get(l)[i]
                 if name == "tune":
-                    if isinstance(t, str):
-                        unlink(t)
-                    if value == "on":
-                        get(l)[i] = t if t and not isinstance(t, str) else d
+                    if isinstance(t, str):          # paired: the pair's meander on / off
+                        p = list(link_norm(table[t])); p[4] = 1.0 if value == "on" else 0.0; table[t] = tuple(p)
+                    elif value == "on":
+                        get(l)[i] = t if t else d + (0.0,)
                     elif value == "":
                         get(l)[i] = None
                     continue
-                if not t or (name == "tune_treat" and not isinstance(t, str)):
+                p = list(params(t, table) or ())
+                if not has_meander(p):
                     continue
                 k = TUNE_KEYS.index(name)
-                p = list(params(t, table) or ())
-                if not p:
-                    continue
-                if name == "tune_treat" and value:
-                    err = pair_mode_error(self.lines, t, table, self._dp_list())
-                    if err:
-                        self.statusBar().showMessage(f"{t}: no pair mode: {err}")
-                        continue
-                p[k] = (1.0 if value else 0.0) if name in ("tune_off", "tune_treat") else float(value)
+                p[k] = (1.0 if value else 0.0) if name == "tune_off" else float(value)
                 if tune_error(p):
                     continue
                 if isinstance(t, str):
                     table[t] = tuple(p)
                 else:
                     get(l)[i] = tune_norm(single_entry(p))
-        # pair mode turned on: the ends aligned in the same step (turned off: nothing moves)
-        mids = align(self.lines, table, self._dp_list(), self.view.seg_width) if name == "tune_treat" and value else {}
+        # a new pair: its ends aligned in the same step, with the pairs sharing its points (a chain)
+        mids = {}
+        if new_pair:
+            pts = {(l.key, j) for m in new_pair.values() for l, s in m for j in (s, s + 1)}
+            mem = {k: v for k, v in self._pairs_at(pts).items() if k in table}
+            mids = align({**mem, **new_pair}, self._dp_list(), self.view.seg_width)
         by_key = {l.key: l for l in self.lines}
-        for key in mids:                            # pair mode on: the ends aligned in the same step
+        for key in mids:
             get(by_key[key])
         edits = [(l.a, l.b, mids.get(l.key, list(l.mid)), l.seg_layers(), l.seg_widths(), l.pt_vias(), tn)
                  for l, tn in work.values() if tn != l.seg_tunes() or l.key in mids]
         if edits or table != self.session.pair_tunes:
             self.change_paths(edits, pair_tunes=table)
 
-    def _bare_pair_mode(self, segs):
-        """Pair mode on two segments of a diff pair not paired yet (no meander, or their own ones, which go):
-        a pair link made for it, its meander suppressed (left the mode: still paired, no meander drawn),
-        the ends aligned; one undo step."""
-        if not self._pairable([("seg", l, i) for l, i in segs]):
-            self.statusBar().showMessage("treat as pair takes two segments, one of each net of a diff pair")
-            return
-        for l, i in segs:
-            if i == 0 or i == len(l.mid):
-                self.statusBar().showMessage(f"{l.net}: an end is a pad (pads do not move): no pair mode")
-                return
-        keys = [(l.key, i) for l, i in segs]
-        n = len(self.undo_stack)
-        fresh = lambda: [(next(x for x in self.lines if x.key == k), i) for k, i in keys]
-        self.edit_tunes(segs, "tune", "pair")
-        if len(self.undo_stack) == n:
-            return
-        self.edit_tunes(fresh(), "tune_off", "off")
-        self.edit_tunes(fresh(), "tune_treat", "on")
-        del self.undo_stack[n + 1:]                 # one step: undo goes back to before the link
+    def _pairs_at(self, points):
+        """{link: [(line, s)]} of the pairs with a segment end among points {(line key, point index)}, and
+        the pairs chained to them (sharing a point), so a chain is mitred as one."""
+        mem = members(self.lines)
+        ends = {k: {(l.key, j) for l, s in v for j in (s, s + 1)} for k, v in mem.items()}
+        out, pts = set(), set(points)
+        grew = True
+        while grew:
+            grew = False
+            for k, e in ends.items():
+                if k not in out and e & pts:
+                    out.add(k); pts |= e; grew = True
+        return {k: mem[k] for k in out}
 
     def pair_drag_done(self, edits):
-        """A drag that moved pair twins (several lines): one undo step, then the pairs in pair mode
-        aligned exactly again (in the same step)."""
+        """A drag that moved pair twins (several lines): one undo step, then the pairs at the moved
+        points aligned exactly again (in the same step); other pairs stay as they are."""
+        moved = set()                               # the view moved the lines already: compare with the session
+        for e in edits:
+            st = self.session.paths.get("|".join(sorted((e[0], e[1]))))
+            was = None if st is None else list(st[1]) if st[0] == e[0] else list(st[1])[::-1]
+            if was is not None and len(was) == len(e[2]):
+                moved |= {(e[0], e[1], i + 1) for i, (p, q) in enumerate(zip(was, e[2])) if tuple(p) != tuple(q)}
         self.change_paths(edits)
-        mids = align(self.lines, self.session.pair_tunes, self._dp_list(), self.view.seg_width)
+        pts = {(l.key, i) for l in self.lines for a, b, i in moved if (l.a, l.b) == (a, b)}
+        mids = align(self._pairs_at(pts), self._dp_list(), self.view.seg_width)
         if mids:
             for l in self.lines:
                 if l.key in mids:

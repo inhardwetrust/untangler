@@ -1,8 +1,9 @@
-# check_pair_tunes.py — pair meanders: two segments, one of each net of a diff pair, share one
-# meander (a link with its own parameters); built on the centre line, both lines at the pair's
-# centre distance; only while the ends keep the gap (+ tolerance) and spacing leaves room; broken
-# kept and flagged; suppress (single and pair); re-pairing undoes the old pair; remove; Clear net;
-# undo; session.toml; the control channel.
+# check_pair_tunes.py — pairs and their meander: two segments, one of each net of a diff pair, are
+# paired ("Paired: yes"); a meander on a paired segment is the pair's, one on both (the link's
+# parameters); built on the centre line, both lines at the pair's centre distance; only while the
+# ends keep the gap (+ tolerance) and spacing leaves room; broken kept and flagged; suppress (single
+# and pair); re-pairing undoes the old pair; meander removed: still paired; unpaired: the meander
+# goes; Clear net; undo; session.toml; the control channel.
 
 import json
 import math
@@ -63,19 +64,24 @@ kp, kn = line(P).key, line(N).key
 
 # not pairable: two segments of one net, or of nets not in one pair
 v.set_selection([P, N], [("seg", kp, 0), ("seg", kp, 1)]); w.update_props(); app.processEvents()
-check(Pp.widgets["tune"].findData("pair") < 0, "one net's two segments: no pair meander")
+check("paired" not in Pp.widgets, "one net's two segments: no Paired")
 dq = line("/DDR3_DQ8")
 v.set_selection([P], [("seg", kp, 1), ("seg", dq.key, 0)]); w.update_props()
-check(Pp.widgets["tune"].findData("pair") < 0, "a net outside the pair: no pair meander")
+check("paired" not in Pp.widgets, "a net outside the pair: no Paired")
 
 # pair them through Properties
 v.set_selection([P, N], [("seg", kp, 1), ("seg", kn, 1)]); w.update_props(); app.processEvents()
-c = Pp.widgets["tune"]; i = c.findData("pair")
-check(i >= 0, "P + N segments: 'pair meander' offered")
+c = Pp.widgets.get("paired"); i = c.findData("on") if c else -1
+check(i >= 0, "P + N segments: Paired offered")
 c.setCurrentIndex(i); c.activated.emit(i); app.processEvents()
 tp, tn = line(P).seg_tunes()[1], line(N).seg_tunes()[1]
 check(isinstance(tp, str) and tp == tn and tp in w.session.pair_tunes, f"one link on both halves: {tp} {tn}")
 link = tp
+check(w.session.pair_tunes[link][4] == 0.0 and not w.shapes[(kp, 1)].meander and not w.shapes[(kp, 1)].status,
+      "paired: no meander yet, straight")
+v.set_selection([P, N], [("seg", kp, 1), ("seg", kn, 1)]); w.update_props(); app.processEvents()
+c = Pp.widgets["tune"]; i = c.findData("on"); c.setCurrentIndex(i); c.activated.emit(i); app.processEvents()
+check(w.session.pair_tunes[link][4] == 1.0, "Meander on a paired segment: the pair's")
 sa, sb = w.shapes[(kp, 1)], w.shapes[(kn, 1)]
 check(sa.kind == "pair" and not sa.status and sa.meander and sb.meander, f"built: {sa.status!r}")
 check(abs(sa.added - sb.added) < 1e-6 and abs(sa.skew) < 1e-6, f"square: both add the same {sa.added:.3f} / {sb.added:.3f}")
@@ -137,20 +143,28 @@ s2 = Session.load(w.session.path)
 check(s2.pair_tunes == w.session.pair_tunes and not s2.error, "read back")
 
 # re-pairing P's half with another N segment undoes the first pair
+n_before = list(line(N).mid)
 v.set_selection([P, N], [("seg", kp, 1), ("seg", kn, 2)]); w.update_props()
 w.edit_property("tune", "pair"); app.processEvents()
 t1 = line(N).seg_tunes()
 check(t1[1] is None and isinstance(t1[2], str) and t1[2] == line(P).seg_tunes()[1] and link not in w.session.pair_tunes,
       f"re-paired: the old pair undone {t1}")
-check(w.shapes[(kp, 1)].status.startswith("broken"), "not parallel: broken, kept")
+check(list(line(N).mid) != n_before, "re-paired: the new pair's ends aligned (N's point moved)")
 w.undo(); app.processEvents()
 check(line(N).seg_tunes()[1] == link and link in w.session.pair_tunes, "undo: the first pair back")
 
-# remove from one half: both lose it
+# remove the meander from one half: still paired, no meander on both
 v.set_selection([N], [("seg", kn, 1)]); w.update_props()
 w.edit_property("tune", ""); app.processEvents()
-check(line(P).seg_tunes()[1] is None and not w.session.pair_tunes, "removed: both halves, the link")
+check(line(P).seg_tunes()[1] == link and w.session.pair_tunes[link][4] == 0.0 and not w.shapes[(kn, 1)].meander,
+      "meander removed: still paired, straight")
 w.undo(); app.processEvents()
+# unpair from one half: both halves, the link and its meander go
+w.edit_property("paired", ""); app.processEvents()
+check(line(P).seg_tunes()[1] is None and line(N).seg_tunes()[1] is None and not w.session.pair_tunes,
+      "unpaired: both halves, the meander gone")
+w.undo(); app.processEvents()
+check(line(P).seg_tunes()[1] == link and w.session.pair_tunes[link][4] == 1.0, "undo: paired with the meander")
 
 # Clear net: the other half loses it
 w.clear_net(N); app.processEvents()
@@ -163,11 +177,19 @@ c = ControlServer(w); w.act_claude.setChecked(True)
 tok = json.load(open(control_path(), encoding="utf-8"))["token"]
 ask = lambda cmd, **a: c.answer(json.dumps({"token": tok, "command": cmd, "args": a}).encode())
 r = ask("routes", key=kp)["result"][0]["segments"][1]["tune"]
-check(r["kind"] == "pair" and r["link"] == link and r["partner"] == [kn, 1], f"routes: the pair {r}")
+check(r["kind"] == "pair" and r["link"] == link and r["partner"] == [kn, 1] and r["paired"] and r["meander"],
+      f"routes: the pair {r}")
 r = ask("edit", objects=[["seg", kp, 1]], tune=[1.0, 0.6, 0])
 check(r["ok"] and w.session.pair_tunes[link][:3] == (1.0, 0.6, 0.0), "edit tune=[...] on a half: the link's")
 r = ask("edit", objects=[["seg", kp, 1]], tune=False)
-check(r["ok"] and not w.session.pair_tunes, "edit tune=false: the pair gone")
+check(r["ok"] and w.session.pair_tunes[link][4] == 0.0, "edit tune=false: no meander, still paired")
+r = ask("edit", objects=[["seg", kp, 1]], tune=[1.0, 0.6, 0])
+check(r["ok"] and w.session.pair_tunes[link][4] == 1.0, "edit tune=[...] on a pair with no meander: turned on")
+r = ask("edit", objects=[["seg", kp, 1]], paired=False)
+check(r["ok"] and not w.session.pair_tunes and line(P).seg_tunes()[1] is None, "edit paired=false: the pair gone")
+r = ask("edit", objects=[["seg", kp, 1], ["seg", kn, 1]], paired=True)
+check(r["ok"] and isinstance(line(P).seg_tunes()[1], str) and not w.shapes[(kp, 1)].meander, "edit paired=true: no meander")
+r = ask("edit", objects=[["seg", kp, 1]], paired=False)
 r = ask("edit", objects=[["seg", kp, 1], ["seg", kn, 1]], tune="pair")
 check(r["ok"] and isinstance(line(P).seg_tunes()[1], str), "edit tune=\"pair\"")
 c.close()

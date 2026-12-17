@@ -1,6 +1,6 @@
 # check_tune_box.py — the meander's area (Shape.box): the drawn copper (points +- half a track, a
 # pair's both lines) fills it exactly along and across, single and pair, square and round; known
-# while suppressed / in pair mode; None when it does not fit; Properties and the control channel;
+# while suppressed; None when it does not fit; Properties and the control channel;
 # the first open uses the session's widths (measured = drawn, as after a refresh).
 
 import json
@@ -89,9 +89,9 @@ u0, u1, vmin, vmax, L, H = extents(sp, [sp.pts, sn.pts], tw / 2)
 check(abs(u0) < 1e-3 and abs(u1 - L) < 1e-3, f"pair: along {L:.4f}, both lines fill it ({u0:.4f}..{u1:.4f})")
 check(abs(vmin) < 1e-3 and abs(vmax - H) < 1e-3 and abs(H - (1.5 + cd + tw)) < 0.005,   # round turns: chords, a hair under the arc
       f"pair: across {H:.4f} = amplitude + centre distance + width, both lines fill it")
-w.edit_property("tune_treat", "on"); app.processEvents()
-check(w.shapes[(kp, 1)].box == sp.box, "pair mode: the area still known")
-w.edit_property("tune_treat", ""); app.processEvents()
+w.edit_property("tune_off", "off"); app.processEvents()
+check(w.shapes[(kp, 1)].box == sp.box, "suppressed pair: the area still known")
+w.edit_property("tune_off", ""); app.processEvents()
 
 # Properties
 w.update_props(); app.processEvents()

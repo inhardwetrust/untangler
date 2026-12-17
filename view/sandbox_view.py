@@ -982,8 +982,8 @@ class SandboxView(QGraphicsView):
         if h is not None:                       # remove the point (not an end)
             k, i = h
             l = self.lines[k]
-            if 1 <= i <= len(l.mid) and self._in_pair_mode(l, points=[i]):
-                self._say("pair mode: leave it to remove a point of the pair")
+            if 1 <= i <= len(l.mid) and self._in_pair(l, points=[i]):
+                self._say("paired: unpair to remove a point of the pair")
                 return
             if 1 <= i <= len(l.mid):
                 l.widths = join_values(l.seg_widths(), len(l.mid), i - 1)
@@ -999,8 +999,8 @@ class SandboxView(QGraphicsView):
             return
         k, s = hit
         l = self.lines[k]
-        if self._in_pair_mode(l, segments=[s]):
-            self._say("pair mode: leave it to add a point to the pair")
+        if self._in_pair(l, segments=[s]):
+            self._say("paired: unpair to add a point to the pair")
             return
         sp = self.mapToScene(pos.toPoint())
         pts = l.points()
@@ -1061,21 +1061,22 @@ class SandboxView(QGraphicsView):
         self.path_changed.emit(l.a, l.b, [tuple(p) for p in l.mid], l.seg_layers(), l.seg_widths(), l.pt_vias(),
                                l.seg_tunes())
 
-    # ---- pair mode: twins ----
-    def _treat_shape(self, key, s):
+    # ---- pairs: twins ----
+    def _pair_shape(self, key, s):
+        """The shape of segment s if it is one half of a pair (with its other half)."""
         sh = self.shapes.get((key, s))
-        return sh if sh and sh.kind == "pair" and sh.status == "treat" and sh.partner else None
+        return sh if sh and sh.kind == "pair" and sh.partner else None
 
     def _twins_of(self, points):
         """[(line, point, (x, y) now)]: the points of the other halves that move with the given points
-        [(line, point index in points())] (pairs in pair mode, see model/tuning.py)."""
+        [(line, point index in points())] (pairs, see model/tuning.py)."""
         out, seen = [], set(points)
         todo = list(points)
         while todo:                                 # a chain: twins of twins (never back to the same point)
             k, i = todo.pop()
             l = self.lines[k]
             for s in (i - 1, i):
-                sh = self._treat_shape(l.key, s)
+                sh = self._pair_shape(l.key, s)
                 if sh is None:
                     continue
                 k2 = self.index.get(sh.partner[0])
@@ -1095,9 +1096,9 @@ class SandboxView(QGraphicsView):
         for k2 in {t[0] for t in twins}:
             self._redraw_line(k2)
 
-    def _in_pair_mode(self, l, points=(), segments=()):
-        return any(self._treat_shape(l.key, s) for s in segments) or \
-            any(self._treat_shape(l.key, s) for i in points for s in (i - 1, i))
+    def _in_pair(self, l, points=(), segments=()):
+        return any(self._pair_shape(l.key, s) for s in segments) or \
+            any(self._pair_shape(l.key, s) for i in points for s in (i - 1, i))
 
     def _say(self, text):
         w = self.window()

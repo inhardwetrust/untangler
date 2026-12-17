@@ -1,11 +1,10 @@
-# check_pair_mode.py — "treat as pair": two paired segments become one pair track. Turning it on
-# aligns their ends exactly at the pair's centre distance across the centre line (mitred where two
-# such pairs share a point); real mouse drags of a point or a segment take the twin along and end
-# aligned (one undo step); no meander drawn meanwhile, back as it was after; no points added or
-# removed on them; an end on a pad refuses the mode; session.toml; the control channel; two bare
-# segments of a diff pair (no meander) go straight into the mode (a link made, its meander suppressed),
-# one undo step.
-
+# check_pair_mode.py — pairs: two segments, one of each net of a diff pair, made a pair ("Paired: yes",
+# the menu "Pair", control paired) are aligned exactly at the pair's centre distance across the centre
+# line (mitred where two pairs share a point), one undo step, no meander needed; real mouse drags of
+# a point or a segment take the twin along and end aligned (one undo step), a meander on the pair
+# stays drawn; no points added or removed on them; their own single meanders go; an end on a pad
+# stays, the twin aligns to it; a pair read from a file is not moved until touched; unpaired: the
+# points stay, the link and its meander go; session.toml; the control channel.
 import json
 import math
 import os
@@ -63,17 +62,26 @@ cd = 0.1 + w.session.track_width                    # 0.2
 w.change_paths([(lp.a, lp.b, [(195, 95), (203, 95), (206, 98)], ["F.Cu"] * 4),
                 (ln.a, ln.b, [(195.1, 95.3), (203.2, 95.32), (206.3, 98.1)], ["F.Cu"] * 4)]); app.processEvents()
 kp, kn = line(P).key, line(N).key
-for s in (1, 2):
-    v.set_selection([P, N], [("seg", kp, s), ("seg", kn, s)])
-    w.edit_property("tune", "pair"); app.processEvents()
-links = [line(P).seg_tunes()[s] for s in (1, 2)]
-check(all(isinstance(t, str) for t in links) and links[0] != links[1], f"two pair links {links}")
 
-# pair mode on the first: its four ends aligned, one undo step
+
+def pair(segs, how="props"):
+    """Pair two segments [(key, s), (key, s)] through Properties (or the menu)."""
+    v.set_selection([P, N, P1, N1], [("seg", k, s_) for k, s_ in segs]); w.update_props(); app.processEvents()
+    if how == "menu":
+        a = next(a for a in w.segment_menu(*segs[0]).actions() if a.text().startswith("Pair ("))
+        v.set_selection([P, N, P1, N1], [("seg", k, s_) for k, s_ in segs]); a.trigger()
+    else:
+        c = w.props.widgets["paired"]; i = c.findData("on"); c.setCurrentIndex(i); c.activated.emit(i)
+    app.processEvents()
+
+
+P1, N1 = "/DDR3_DQS1_P", "/DDR3_DQS1_N"
+# the first pair through Properties: its four ends aligned, one undo step, no meander
 n_undo = len(w.undo_stack)
-v.set_selection([P, N], [("seg", kp, 1), ("seg", kn, 1)]); w.update_props(); app.processEvents()
-c = w.props.widgets["tune_treat"]; i = c.findData("on"); c.setCurrentIndex(i); c.activated.emit(i); app.processEvents()
-check(len(w.undo_stack) == n_undo + 1, "pair mode: one undo step")
+pair([(kp, 1), (kn, 1)])
+link1 = line(P).seg_tunes()[1]
+check(isinstance(link1, str) and line(N).seg_tunes()[1] == link1, f"paired: one link on both halves ({link1})")
+check(len(w.undo_stack) == n_undo + 1, "paired: one undo step")
 pp, pn = line(P).points(), line(N).points()
 check(abs(dist_line(pn[1], pp[1], pp[2]) - cd) < 1e-3 and abs(dist_line(pn[2], pp[1], pp[2]) - cd) < 1e-3,
       f"aligned: N's ends {dist_line(pn[1], pp[1], pp[2]):.4f} / {dist_line(pn[2], pp[1], pp[2]):.4f} from P's line")
@@ -81,17 +89,23 @@ d0 = (pn[1][0] - pp[1][0], pn[1][1] - pp[1][1])
 u = (pp[2][0] - pp[1][0], pp[2][1] - pp[1][1])
 check(abs(d0[0] * u[0] + d0[1] * u[1]) < 1e-3, "the twins straight across (perpendicular)")
 sh = w.shapes[(kp, 1)]
-check(sh.status == "treat" and not sh.meander and w.seg_length(line(P), 1)[1] == w.seg_length(line(P), 1)[0],
-      "pair mode: no meander, no added length")
+check(sh.kind == "pair" and not sh.status and not sh.meander and w.seg_length(line(P), 1)[1] == w.seg_length(line(P), 1)[0],
+      "paired: no meander, no added length")
 
-# the second too: a chain, the shared point mitred (cd from both N segments' lines)
-v.set_selection([P, N], [("seg", kp, 2), ("seg", kn, 2)])
-w.edit_property("tune_treat", "on"); app.processEvents()
+# the second through the menu: a chain, the shared point mitred (cd from both N segments' lines)
+pair([(kp, 2), (kn, 2)], "menu")
 pp, pn = line(P).points(), line(N).points()
+check(isinstance(line(P).seg_tunes()[2], str) and line(P).seg_tunes()[2] != link1, "menu: Pair")
 check(all(abs(dist_line(pp[j], pn[a], pn[b]) - cd) < 1e-3 for j, a, b in ((2, 1, 2), (2, 2, 3), (1, 1, 2), (3, 2, 3))),
       "chain: mitred, cd from both segments at the shared point")
 
-# a real drag of P's first point: N's twin follows; aligned after; one undo step
+# a meander on the first pair: on both, drawn
+v.set_selection([P], [("seg", kp, 1)]); w.update_props()
+w.edit_property("tune", "on"); app.processEvents()
+check(w.session.pair_tunes[link1][4] == 1.0 and w.shapes[(kp, 1)].meander and w.shapes[(kn, 1)].meander,
+      "meander on a paired segment: the pair's, both drawn")
+
+# a real drag of P's first point: N's twin follows; aligned after; one undo step; the meander stays
 v.zoom_box(193, 92, 209, 100); app.processEvents()
 
 
@@ -115,112 +129,99 @@ check(abs(pp2[1][0] - (x0 + 0.5)) < 0.05 and abs(pn2[1][1] - pn[1][1] + 1.0) < 0
 check(abs(dist_line(pn2[1], pp2[1], pp2[2]) - cd) < 1e-3 and abs(dist_line(pp2[2], pn2[2], pn2[3]) - cd) < 1e-3,
       "after the drag: aligned exactly")
 check(len(w.undo_stack) == n_undo + 1, f"the drag: one undo step ({len(w.undo_stack) - n_undo})")
+check(w.shapes[(kp, 1)].meander and not w.shapes[(kp, 1)].status, f"after the drag: the meander drawn ({w.shapes[(kp, 1)].status!r})")
 w.undo(); app.processEvents()
 check(line(P).points()[1] == pp[1] and line(N).points()[1] == pn[1], "undo: both back")
 
-# a real segment drag of P's first pair segment: N's segment follows
+# a real segment drag of P's second pair segment: N's segment follows
 pp, pn = line(P).points(), line(N).points()
-mx, my = (pp[1][0] + pp[2][0]) / 2, (pp[1][1] + pp[2][1]) / 2
+mx, my = (pp[2][0] + pp[3][0]) / 2, (pp[2][1] + pp[3][1]) / 2
 ev(QEvent.MouseButtonPress, mx, my)
 for f in (0.3, 0.6, 1.0):
-    ev(QEvent.MouseMove, mx, my - 0.8 * f)
-ev(QEvent.MouseButtonRelease, mx, my - 0.8)
+    ev(QEvent.MouseMove, mx + 0.5 * f, my - 0.5 * f)
+ev(QEvent.MouseButtonRelease, mx + 0.5, my - 0.5)
 pn2 = line(N).points()
-check(abs(pn2[1][1] - (pn[1][1] - 0.8)) < 0.1 and abs(pn2[2][1] - (pn[2][1] - 0.8)) < 0.1, "segment drag: the twin segment follows")
+check(math.hypot(pn2[3][0] - pn[3][0] - 0.5, pn2[3][1] - pn[3][1] + 0.5) < 0.15, "segment drag: the twin segment follows")
 w.undo(); app.processEvents()
 
-# no new / removed points on a pair in pair mode
+# no new / removed points on a pair
 pp = line(P).points()
 n_pts = len(pp)
 ev(QEvent.MouseButtonPress, mx, my); ev(QEvent.MouseButtonRelease, mx, my)
 ev(QEvent.MouseButtonDblClick, mx, my); ev(QEvent.MouseButtonRelease, mx, my)
-check(len(line(P).points()) == n_pts and "pair mode" in w.statusBar().currentMessage(), "no new point in pair mode")
+check(len(line(P).points()) == n_pts and "unpair" in w.statusBar().currentMessage(), "no new point on a pair")
 x, y = pp[2]
 ev(QEvent.MouseButtonPress, x, y); ev(QEvent.MouseButtonRelease, x, y)
 ev(QEvent.MouseButtonDblClick, x, y); ev(QEvent.MouseButtonRelease, x, y)
-check(len(line(P).points()) == n_pts, "no point removed in pair mode")
+check(len(line(P).points()) == n_pts, "no point removed on a pair")
 
-# leave: the geometry stays, the meander comes back
-pp, pn = line(P).points(), line(N).points()
-v.set_selection([P, N], [("seg", kp, 1), ("seg", kn, 1)])
-m = w.segment_menu(kp, 1)
-v.set_selection([P, N], [("seg", kp, 1), ("seg", kn, 1)])
-w.edit_property("tune_treat", ""); app.processEvents()
-check(line(P).points() == pp and line(N).points() == pn, "left pair mode: the points stay")
-check(w.shapes[(kp, 1)].meander and not w.shapes[(kp, 1)].status, f"left: the meander back ({w.shapes[(kp, 1)].status!r})")
-# suppressed before entering: still suppressed after leaving
-w.edit_property("tune_off", "off"); w.edit_property("tune_treat", "on"); w.edit_property("tune_treat", "")
-app.processEvents()
-check(w.shapes[(kp, 1)].status == "off", "suppressed before: suppressed after")
-w.edit_property("tune_off", ""); app.processEvents()
-
-# kept in the file
+# kept in the file: the first with its meander, the second without
 txt = open(w.session.path, encoding="utf8").read()
-check("treat = true" in txt, "session.toml: treat")
+check("meander = true" in txt and "meander = false" in txt and "treat" not in txt, "session.toml: meander true / false")
 check(Session.load(w.session.path).pair_tunes == w.session.pair_tunes, "read back")
 
-# an end on a pad refuses the mode
-v.set_selection([P, N], [("seg", kp, 0), ("seg", kn, 0)])
-w.edit_property("tune", "pair"); app.processEvents()
-l0 = line(P).seg_tunes()[0]
-w.edit_property("tune_treat", "on"); app.processEvents()
-check(isinstance(l0, str) and not w.session.pair_tunes[l0][4] and "pad" in w.statusBar().currentMessage(),
-      f"a pad end: no pair mode ({w.statusBar().currentMessage()})")
+# unpair: the points stay, the link and its meander go (both halves)
+pp, pn = line(P).points(), line(N).points()
+v.set_selection([N], [("seg", kn, 1)]); w.update_props()
+c = w.props.widgets["paired"]; i = c.findData(""); c.setCurrentIndex(i); c.activated.emit(i); app.processEvents()
+check(line(P).points() == pp and line(N).points() == pn, "unpaired: the points stay")
+check(line(P).seg_tunes()[1] is None and line(N).seg_tunes()[1] is None and link1 not in w.session.pair_tunes,
+      "unpaired: the link and its meander gone")
+w.undo(); app.processEvents()
+check(line(P).seg_tunes()[1] == link1 and w.session.pair_tunes[link1][4] == 1.0, "undo: paired with the meander again")
 
-# two bare segments of a diff pair: Treat as pair at once (Properties and the menu), no meander
-P1, N1 = "/DDR3_DQS1_P", "/DDR3_DQS1_N"
+# a pair read from a file (not aligned) stays as it is until touched
 w.add_nets([P1, N1]); w.session.add_diff_pair(P1, N1, "DQS1", 0.1); w._pairs_changed(); app.processEvents()
 q, m = line(P1), line(N1)
-w.change_paths([(q.a, q.b, [(195, 105), (205, 105), (207, 107)], ["F.Cu"] * 4),
-                (m.a, m.b, [(195.1, 105.3), (205.1, 105.25), (207.2, 107.3)], ["F.Cu"] * 4)]); app.processEvents()
-k1, k2 = line(P1).key, line(N1).key
-objs = [("seg", line(P1), 1), ("seg", line(N1), 1)]
-check("tune_treat" in [f.name for f in w._tune_fields(objs)], "bare pair: Treat as pair in Properties")
-from PySide6.QtWidgets import QMenu                 # noqa: E402
-menu = QMenu(); w._tune_menu(menu, objs)
-check(any("Treat as pair" in a.text() for a in menu.actions()), "bare pair: Treat as pair in the menu")
-check("tune_treat" not in [f.name for f in w._tune_fields([("seg", line(P1), 1), ("seg", line(P), 1)])],
-      "not one diff pair: no Treat as pair")
-n_undo = len(w.undo_stack)
-v.set_selection([P1, N1], [("seg", k1, 1), ("seg", k2, 1)]); w.update_props(); app.processEvents()
-c = w.props.widgets["tune_treat"]; i = c.findData("on"); c.setCurrentIndex(i); c.activated.emit(i); app.processEvents()
-lk = line(P1).seg_tunes()[1]
-check(isinstance(lk, str) and line(N1).seg_tunes()[1] == lk, f"bare pair: a link made ({lk})")
-check(w.session.pair_tunes[lk][3] == 1.0 and w.session.pair_tunes[lk][4] == 1.0, "bare pair: suppressed, in the mode")
-check(len(w.undo_stack) == n_undo + 1, f"bare pair: one undo step ({len(w.undo_stack) - n_undo})")
-qp, qn = line(P1).points(), line(N1).points()
-check(abs(dist_line(qn[1], qp[1], qp[2]) - cd) < 1e-3 and abs(dist_line(qn[2], qp[1], qp[2]) - cd) < 1e-3, "bare pair: aligned")
-w.edit_property("tune_treat", ""); app.processEvents()
-check(w.shapes[(k1, 1)].status == "off" and not w.shapes[(k1, 1)].meander, "bare pair left: still paired, no meander")
-w.undo(); w.undo(); app.processEvents()
-check(not line(P1).seg_tunes()[1] and not line(N1).seg_tunes()[1] and lk not in w.session.pair_tunes,
-      "bare pair: undo back to no link")
-# two single meanders of a diff pair: Treat as pair too, they give way to a suppressed pair link
-v.set_selection([P1, N1], [("seg", k1, 1), ("seg", k2, 1)])
-w.edit_property("tune", "on"); app.processEvents()
+w.change_paths([(q.a, q.b, [(195, 105), (205, 105), (207, 107)], ["F.Cu"] * 4, None, None, [None, "PMX", None, None]),
+                (m.a, m.b, [(195.1, 105.3), (205.1, 105.25), (207.2, 107.3)], ["F.Cu"] * 4, None, None,
+                 [None, "PMX", None, None])], pair_tunes={**w.session.pair_tunes, "PMX": (1.0, 0.6, 0.0, 0.0, 1.0, 0.0)})
+app.processEvents()
+loose = (list(line(P1).mid), list(line(N1).mid))
+w.session.save(); w.close(); app.processEvents()
+w = MainWindow(os.path.join(tmp, "b.kicad_pro"), use_live=False); w.resize(1300, 800); w.show(); app.processEvents()
+v = w.view; vp = v.viewport()
+check((list(line(P1).mid), list(line(N1).mid)) == loose, "a pair from the file: not moved on opening")
+v.zoom_box(193, 92, 209, 100); app.processEvents()
+pp = line(P).points()
+ev(QEvent.MouseButtonPress, *pp[1])
+ev(QEvent.MouseMove, pp[1][0] + 0.2, pp[1][1]); ev(QEvent.MouseButtonRelease, pp[1][0] + 0.2, pp[1][1])
+check(line(P).points()[1] != pp[1] and (list(line(P1).mid), list(line(N1).mid)) == loose,
+      "another pair dragged: this one not moved")
+check(line(P1).seg_tunes()[1] == "PMX" and w.shapes[(line(P1).key, 1)].kind == "pair", "it reads as paired")
+
+# re-pairing it aligns it; their own single meanders go when two singles are paired
+v.set_selection([P1], [("seg", line(P1).key, 1)]); w.edit_property("paired", ""); app.processEvents()
+for net in (P1, N1):
+    v.set_selection([net], [("seg", line(net).key, 1)]); w.edit_property("tune", "on"); app.processEvents()
 check(all(isinstance(line(n).seg_tunes()[1], tuple) for n in (P1, N1)), "two single meanders")
-check("tune_treat" in [f.name for f in w._tune_fields([("seg", line(P1), 1), ("seg", line(N1), 1)])],
-      "two single meanders: Treat as pair offered")
-n_undo = len(w.undo_stack)
-w.edit_property("tune_treat", "on"); app.processEvents()
+pair([(line(P1).key, 1), (line(N1).key, 1)])
 lk = line(P1).seg_tunes()[1]
-check(isinstance(lk, str) and line(N1).seg_tunes()[1] == lk and w.session.pair_tunes[lk][3:5] == (1.0, 1.0)
-      and len(w.undo_stack) == n_undo + 1, "two single meanders: one pair link, suppressed, in the mode, one undo step")
-w.undo(); app.processEvents()
-check(all(isinstance(line(n).seg_tunes()[1], tuple) for n in (P1, N1)), "undo: the single meanders back")
-v.set_selection([P1, N1], [("seg", k1, 0), ("seg", k2, 0)])
-w.edit_property("tune_treat", "on"); app.processEvents()
-check(not line(P1).seg_tunes()[0] and "pad" in w.statusBar().currentMessage(), "bare pair at a pad: refused, no link left")
+check(isinstance(lk, str) and w.session.pair_tunes[lk][4] == 0.0, "paired: the single meanders gone, no meander")
+qp, qn = line(P1).points(), line(N1).points()
+check(abs(dist_line(qn[1], qp[1], qp[2]) - cd) < 1e-3 and abs(dist_line(qn[2], qp[1], qp[2]) - cd) < 1e-3, "paired: aligned")
+
+# an end on a pad: paired, the pad stays, the free end aligned
+pp, pn = line(P1).points(), line(N1).points()
+pair([(line(P1).key, 0), (line(N1).key, 0)])
+qp, qn = line(P1).points(), line(N1).points()
+check(isinstance(line(P1).seg_tunes()[0], str) and qp[0] == pp[0] and qn[0] == pn[0], "a pad end: paired, the pads stay")
+check(abs(dist_line(qn[2], qp[1], qp[2]) - cd) < 1e-3 and math.hypot(qn[1][0] - qp[1][0], qn[1][1] - qp[1][1]) >= cd - 1e-3,
+      "a pad end: the chain still aligned, the free ends apart by at least the centre distance")
 
 # the control channel
 c = ControlServer(w); w.act_claude.setChecked(True)
 tok = json.load(open(control_path(), encoding="utf-8"))["token"]
 ask = lambda cmd, **a: c.answer(json.dumps({"token": tok, "command": cmd, "args": a}).encode())
-r = ask("edit", objects=[["seg", kp, 1]], pair_mode=False)
+kp, kn = line(P).key, line(N).key
+r = ask("edit", objects=[["seg", kp, 1]], paired=False)
 t1 = ask("routes", key=kp)["result"][0]["segments"][1]["tune"]
-check(r["ok"] and t1["pair_mode"] is False, "control: pair_mode false")
-r = ask("edit", objects=[["seg", kp, 1]], pair_mode=True)
-check(r["ok"] and ask("routes", key=kp)["result"][0]["segments"][1]["tune"]["pair_mode"], "control: pair_mode true")
+check(r["ok"] and t1 is None, "control: paired false")
+r = ask("edit", objects=[["seg", kp, 1], ["seg", kn, 1]], paired=True)
+t1 = ask("routes", key=kp)["result"][0]["segments"][1]["tune"]
+check(r["ok"] and t1["paired"] and t1["meander"] is False, f"control: paired true, no meander {t1}")
+r = ask("edit", objects=[["seg", kp, 1], ["seg", kn, 1]], pair_mode=False)
+check(r["ok"] and line(P).seg_tunes()[1] is None, "control: pair_mode (the old name) still works")
 c.close()
 w.close()
 shutil.rmtree(tmp, ignore_errors=True)

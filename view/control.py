@@ -231,15 +231,15 @@ def _line_info(window, l):
         total, straight = total + real, straight + L
         tune = None
         if sh:
-            a_, s_, c_, off, _, bi = (tuple(sh.params or ()) + (0,) * 6)[:6]
-            tune = {"kind": sh.kind, "amplitude": a_, "spacing": s_, "corner": c_, "bias": bi, "suppressed": bool(off),
+            a_, s_, c_, off, me, bi = (tuple(sh.params or ()) + (0,) * 6)[:6]
+            tune = {"kind": sh.kind, "meander": bool(me), "amplitude": a_, "spacing": s_, "corner": c_, "bias": bi, "suppressed": bool(off),
                     "added": _r(sh.added), "status": sh.status,
                     "box": {"along": sh.box["along"], "across": sh.box["across"],
                             "corners": [list(p) for p in sh.box["corners"]], "bounds": sh.box["bounds"]}
                     if sh.box else None}
             if sh.kind == "pair":
                 tune.update({"link": sh.link, "partner": list(sh.partner) if sh.partner else None,
-                             "skew": _r(sh.skew), "pair_mode": sh.status == "treat"})
+                             "skew": _r(sh.skew), "paired": True})
         segs.append({"index": s, "layer": layers[s], "width_class": widths[s],
                      "width_mm": _r(v.seg_width(l.net, widths[s])), "length": _r(real), "straight": _r(L),
                      "tune": tune})
@@ -407,17 +407,19 @@ def set_route(window, a, b, points, layers=None, widths=None, vias=None, tunes=N
     return _line_info(window, _line(window, key))
 
 
-def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=None, pair_mode=None,
-         x=None, y=None):
+def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=None, paired=None,
+         x=None, y=None, pair_mode=None):
     """Set properties of objects ([kind, key, index]) in one undo step. Segments: layer ("" none), width
-    (a width class, "" = the net's), tune (false: none; true: its own, the Project's default; "pair":
-    the two given segments, one of each net of a diff pair, share a pair meander; [amplitude, spacing,
-    corner % (, bias %)]: the parameters, of its own meander or of its pair's link; bias: the wave's
-    middle off the segment, % of A/2, + to the first leg's side; left out: kept), tune_off (true: suppressed,
-    drawn straight; false: shown), pair_mode (true: the pair's ends aligned, they move together, no
-    meander drawn; false: left). Points: via (a via class, "" Default), x / y (not the pads).
-    tune true / false / "pair", tune_off and pair_mode are steps of their own. In pair mode a point
-    moved here does not take its twin along: use set_route for both lines, or leave the mode."""
+    (a width class, "" = the net's), paired (true: the two given segments, one of each net of a diff
+    pair, become a pair: aligned, they move together in the view, their own meanders go; false:
+    unpaired, the pair's meander goes; pair_mode: the same, the old name), tune (false: none; true: a
+    meander, the Project's default (a paired segment: the pair's, on both); "pair": paired + the pair's
+    meander at once; [amplitude, spacing, corner % (, bias %)]: the parameters, of its own meander or of
+    its pair's link (a meander turned on); bias: the wave's middle off the segment, % of A/2, + to the
+    first leg's side; left out: kept), tune_off (true: suppressed, drawn straight; false: shown).
+    Points: via (a via class, "" Default), x / y (not the pads). paired, tune true / false / "pair" and
+    tune_off are steps of their own. A point of a pair moved here does not take its twin along: use
+    set_route for both lines."""
     _busy(window)
     s = window.session
     if width is not None and width not in s.width_class_names() and width != "":
@@ -427,15 +429,20 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=
     if layer is not None and layer not in set(state(window)["copper_layers"]) | {""}:
         raise CommandError(f"unknown layer {layer!r}")
     segs = [(_line(window, k), i) for kind, k, i in _objs(window, objects) if kind == "seg"]
+    if paired is None:
+        paired = pair_mode
+    if paired is not None:
+        if paired and not window._pairable([("seg", l, i) for l, i in segs]):
+            raise CommandError("a pair takes two segments, one of each net of a diff pair")
+        window.edit_tunes(segs, "paired", "on" if paired else "")
+        segs = [(_line(window, l.key), i) for l, i in segs]
     if tune is True or tune is False or tune in ("on", "", "pair"):
         if tune == "pair" and not window._pairable([("seg", l, i) for l, i in segs]):
-            raise CommandError("a pair meander takes two segments, one of each net of a diff pair")
+            raise CommandError("a pair takes two segments, one of each net of a diff pair")
         window.edit_tunes(segs, "tune", "on" if tune is True else "" if tune is False else tune)
         tune = None
     if tune_off is not None:
         window.edit_tunes(segs, "tune_off", "off" if tune_off else "")
-    if pair_mode is not None:
-        window.edit_tunes(segs, "tune_treat", "on" if pair_mode else "")
     table = None
     bias = None
     if isinstance(tune, list):
@@ -457,8 +464,8 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=
                 w[3][i] = width
             if table is not None:
                 cur = w[5][i]
-                old = params(cur, table) or (0.0,) * 6     # suppressed / pair mode kept; bias unless given
-                p = tune[:3] + old[3:5] + ((bias,) if bias is not None else old[5:6])
+                old = params(cur, table) or (0.0,) * 6     # suppressed kept; bias unless given; meander on
+                p = tune[:3] + (old[3], 1.0) + ((bias,) if bias is not None else old[5:6])
                 if isinstance(cur, str):            # a pair's half: the link's parameters
                     table[cur] = p
                 else:

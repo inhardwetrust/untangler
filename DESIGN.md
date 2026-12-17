@@ -147,25 +147,46 @@ Two parts, a splitter:
     meanders meeting, crossings and couplings still see the straight
     segment. Kept in session.toml: `tune_amplitude`, `tune_spacing`, `tune_corner`, and
     `tunes` per segment in `[[paths]]`.
-  - **Pair meander** (model/tuning.py): two segments, one of each net of a
-    diff pair, picked together ("Meander: pair meander (both)" or the menu
-    "Pair meander") share one meander: an explicit link ("PM1") carries
-    amplitude, spacing, corner, suppressed; each segment holds the link id.
-    Pairing a segment that is already paired undoes its old pair (the
-    other half loses it). Built on the centre line between the two starts
-    and the two ends, drawn as two lines at the pair's centre distance
-    (Diff pairs Gap + the widths), so the gap holds through the turns; a
-    corner radius below half the centre distance is raised to it (the inner
-    line's radius >= 0). Built only while both are on one layer, their ends
-    keep the zigzag rule (edges <= gap + tolerance) and spacing leaves the
-    gap between legs (spacing >= gap + centre distance + width; a new pair
-    meander starts at least that wide). Otherwise "broken": drawn straight
-    with a red dashed mark, the reason in Properties ("Meander status"),
-    kept. Properties "Pair": the other half and the skew (P minus N of the
-    tuned segments; rounded corners give a small one). A new point keeps
-    the link on the first half only. Clear net drops the links of its
-    segments (the other halves too). One shape source for all: the view
-    draws `resolve()`'s polylines, lengths everywhere use them.
+  - **Pairs** (model/tuning.py): two segments, one of each net of a diff
+    pair, picked together, are made a pair ("Paired: yes" in Properties,
+    "Pair" in the menu, also in the two-net menu under the swaps; control
+    `paired`): an explicit link ("PM1"), each segment holds its id. Pairing
+    aligns their four ends exactly at the pair's centre distance across the
+    centre line through the ends' centres (one undo step; where two pairs
+    share a point, a chain, mitred: the offset of the centre polyline); an
+    end on a pad stays, its twin goes to the centre distance from it. A
+    pair needs no meander. Dragging a point (or a segment) of one half
+    takes its twin along (twins of twins in a chain), all lines one undo
+    step, then the pairs at the moved points (and their chain) aligned
+    exactly again. No points can be added to or removed from paired
+    segments (unpair first). Pairing a segment that is already paired
+    undoes its old pair; their own single meanders go. "Paired: no" /
+    "Unpair" drops the link from both halves, with its meander; the points
+    stay. A pair read from a file is not moved until it is touched (paired
+    again, or a point of it dragged), so old pairs that only keep the
+    tolerance stay as they are. Properties "Pair": the other half and the
+    skew. A new point (control `set_route`) keeps the link on the first
+    half only. Clear net drops the links of its segments (the other halves
+    too).
+  - **Pair meander**: "Meander: meander" (or "Add meander") on a paired
+    segment is the pair's: one meander on both, its amplitude, spacing,
+    corner, bias, suppressed in the link; "(none)" / "Remove meander"
+    takes it off, still paired. Drawn while paired, also through drags
+    (rebuilt from the moved ends). Built on the centre line between the
+    two starts and the two ends, drawn as two lines at the pair's centre
+    distance (Diff pairs Gap + the widths), so the gap holds through the
+    turns; a corner radius below half the centre distance is raised to it
+    (the inner line's radius >= 0). Built only while both are on one
+    layer, their ends keep the zigzag rule (edges <= gap + tolerance) and
+    spacing leaves the gap between legs (spacing >= gap + centre distance
+    + width; a new pair starts at least that wide). Otherwise "broken":
+    drawn straight with a red dashed mark, the reason in Properties
+    ("Meander status"), kept. Skew: P minus N of the tuned segments
+    (rounded corners give a small one). One shape source for all: the
+    view draws `resolve()`'s polylines, lengths everywhere use them.
+    session.toml: the halves `"PM1"` in `tunes`, the link in
+    `[[pair_meanders]]` (`meander = false`: paired, no meander; absent:
+    true, as in older files; an older `treat` is ignored).
   - **Bias** (Properties "Bias, %", single and pair meanders; control
     `tune=[a, s, corner, bias]`, `routes` tune.bias): the wave's middle
     moved across the segment (a pair: its centre line), % of A/2, + to
@@ -183,27 +204,8 @@ Two parts, a splitter:
     segment (a pair: its centre line; both lines in one area), legs and
     track width included, clearance not. Measured on the real meander
     (rounded turns leave the run before the first leg), and known also
-    while not drawn (suppressed, pair mode, broken by the ends' gap), to
+    while not drawn (suppressed, broken by the ends' gap), to
     see the room it needs. Not drawn on the canvas (numbers only).
-  - **Pair mode** ("Treat as pair: yes" in Properties, "Treat as pair" /
-    "Leave pair mode" in the menu of a paired segment): the two segments
-    are one pair track. Turning it on moves their four ends exactly to the
-    pair's centre distance across the centre line through the ends'
-    centres (one undo step); where two pairs in the mode share a point (a
-    chain) it is mitred (the offset of the centre polyline). Dragging a
-    point (or a segment) of one half takes its twin along (twins of twins
-    in a chain), all lines one undo step, then aligned exactly again.
-    Meanwhile no meander is drawn ("treat"); leaving the mode moves
-    nothing and brings the meander back as it was (suppressed stays
-    suppressed). No points can be added to or removed from these segments
-    in the mode (leave it first). A pair with an end on a pad cannot enter
-    it (pads do not move). Kept as the link's `treat` in session.toml.
-    Two segments of a diff pair not paired yet (one of each net; no
-    meander, or their own ones, which are replaced) offer "Treat as
-    pair" at once (Properties, menu, control `pair_mode`): a
-    pair link is made for them with its meander suppressed, then the
-    mode, one undo step; left, they stay paired with no meander drawn
-    ("Suppress: no" shows one).
   - **Suppress** (single and pair meanders): "Suppress: yes" in Properties
     or "Suppress meander" / "Show meander" in the menu: drawn straight, no
     added length, the meander kept (to move the segment, then back).

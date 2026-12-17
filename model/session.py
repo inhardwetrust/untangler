@@ -77,13 +77,13 @@
 #                                        # (, 1 = suppressed (, bias %))] (a meander; corner: radius, % of
 #                                        # spacing / 2; [a, s] = corner 0; bias: the wave's middle off the
 #                                        # segment, % of A/2), or a pair meander's link id
-#   [[pair_meanders]]                  # the links of pair meanders (model/tuning.py)
+#   [[pair_meanders]]                  # the links of pairs (model/tuning.py), with their meander
 #   id = "PM1"
 #   amplitude = 1.0
 #   spacing = 0.6
 #   corner = 100.0
 #   off = false                        # suppressed: drawn straight
-#   treat = false                      # pair mode: the two segments move together, aligned
+#   meander = true                     # false: paired, no meander (absent: true; an old `treat` is ignored)
 #   bias = 0.0                         # the wave's middle off the centre line, % of A/2 (absent: 0)
 #
 # A missing or damaged file gives an empty session (the error is kept to be
@@ -157,7 +157,7 @@ DEFAULT_CLASS = "Default"          # the width class every net has unless given 
 
 def tune_error(t):
     """Why (amplitude, spacing[, corner %[, off[, bias %]]]) is no meander, or "" (a link id: "").
-    Also takes params()' 6-tuple (its treat, 0 / 1, passes the bias range)."""
+    Also takes params()' 6-tuple (its meander flag, 0 / 1, passes the bias range)."""
     if isinstance(t, str):
         return "" if t else "an empty link id"
     a, sp = float(t[0]), float(t[1])
@@ -214,7 +214,7 @@ class Session:
     via_default: tuple = DEFAULT_VIA                     # the Default via class (Project tab)
     via_classes: dict = field(default_factory=dict)      # name -> (diameter, drill, clearance), besides Default
     diff_pairs: list = field(default_factory=list)       # [name, net p, net n, gap mm], in order
-    pair_tunes: dict = field(default_factory=dict)       # pair link id -> (amplitude, spacing, corner, off, treat, bias)
+    pair_tunes: dict = field(default_factory=dict)       # pair link id -> (amplitude, spacing, corner, off, meander, bias)
     dp_tolerance: float = DEFAULT_DP_TOLERANCE           # mm: coupled while no farther than gap + this
     tune_default: tuple = DEFAULT_TUNE                   # a new meander's (amplitude, spacing), Project tab
     net_width: dict = field(default_factory=dict)        # net -> width class name (absent: "Default")
@@ -685,7 +685,8 @@ class Session:
                                  for it in d.get("suppressed_vias", [])}
             for it in d.get("pair_meanders", []):
                 t = (float(it["amplitude"]), float(it["spacing"]), float(it.get("corner", 0.0)),
-                     1.0 if it.get("off") else 0.0, 1.0 if it.get("treat") else 0.0, float(it.get("bias", 0.0)))
+                     1.0 if it.get("off") else 0.0, 1.0 if it.get("meander", True) else 0.0,
+                     float(it.get("bias", 0.0)))
                 if str(it["id"]) and not tune_error(t):
                     s.pair_tunes[str(it["id"])] = t
             for it in d.get("paths", []):
@@ -724,9 +725,9 @@ class Session:
         for name, p, n, gap in self.diff_pairs:
             out += ["[[diff_pairs]]", f"name = {q(name)}", f"p = {q(p)}", f"n = {q(n)}", f"gap = {gap!r}", ""]
         for pid, t in self.pair_tunes.items():
-            a_, s_, c_, off, tr, bi = (tuple(t) + (0.0, 0.0, 0.0))[:6]
+            a_, s_, c_, off, me, bi = (tuple(t) + (0.0, 0.0, 0.0))[:6]
             out += ["[[pair_meanders]]", f"id = {q(pid)}", f"amplitude = {a_!r}", f"spacing = {s_!r}",
-                    f"corner = {c_!r}", f"off = {b(off)}", f"treat = {b(tr)}"] + \
+                    f"corner = {c_!r}", f"off = {b(off)}", f"meander = {b(me)}"] + \
                    ([f"bias = {float(bi)!r}"] if bi else []) + [""]
         for net in sorted(self.net_width):
             out += ["[[net_width_class]]", f"net = {q(net)}", f"class = {q(self.net_width[net])}", ""]

@@ -56,8 +56,8 @@ draft lines, dumb swaps, and pushing the result back to KiCad.
   `checks/check_pairs.py` (diff pairs: tab, coupling zigzags, partner highlight),
   `checks/check_tunes.py` (length tuning: meander model, a segment's meander, length delta),
   `checks/check_control.py` (the control channel: reads in numbers, edits, undo, busy),
-  `checks/check_pair_tunes.py` (pair meanders: link, centre line, broken, suppress, re-pair),
-  `checks/check_pair_mode.py` (treat as pair: alignment, mitred chains, twin drags; real mouse),
+  `checks/check_pair_tunes.py` (pairs and their meander: link, centre line, broken, suppress, re-pair, unpair),
+  `checks/check_pair_mode.py` (pairs: alignment, mitred chains, pads, twin drags (real mouse), old pairs kept),
   `checks/check_tune_box.py` (the meander's area against the drawn copper),
   `checks/check_tune_bias.py` (bias: one-sided / uneven meanders, single and pair)
   (offscreen; with --keep it saves two screenshots).
@@ -105,17 +105,20 @@ directly while the window runs.
   - `select nets= objects=` (show the user what is meant),
   - `set_route a= b= points= [layers= widths= vias= tunes=]` (a line's
     whole route from pad a),
-  - `edit objects= [layer= width= via= tune= tune_off= x= y=]` (several
+  - `edit objects= [layer= width= via= tune= tune_off= paired= x= y=]` (several
     properties, one undo step; tune: `[amplitude, spacing, corner %
     (, bias %)]` (on a pair's half: the link's; bias: the wave's middle
     off the segment, % of A/2, + to the first leg's side, +-100 one-sided;
-    left out: kept), true = its own with the Project's default,
-    false = none, "pair" = the two given segments (P and N of one diff
-    pair) share a pair meander; tune_off: true = suppressed (straight,
-    kept); pair_mode: true = aligned pair track, false = left (a point
-    moved through `edit` does not take its twin: move both lines with
-    `set_route`)); `routes` shows a segment's tune kind, status, link,
-    partner, skew, pair_mode, bias, box (the meander's copper area: along,
+    left out: kept; a pair with no meander: turned on), true = a meander
+    with the Project's default (a paired segment: the pair's, on both),
+    false = none (a pair stays paired), "pair" = paired + the pair's
+    meander at once; paired: true = the two given segments (P and N of one
+    diff pair) become a pair, aligned (their own meanders go), false =
+    unpaired (its meander goes; `pair_mode` is the old name); tune_off:
+    true = suppressed (straight, kept); a point moved through `edit` does
+    not take its twin: move both lines with `set_route`); `routes` shows a
+    segment's tune kind, meander, status, link, partner, skew, paired,
+    bias, box (the meander's copper area: along,
     across, corners, bounds; clearance not included: check neighbours
     against bounds + clearance before turning a meander on),
   - `net_width_class nets= name=`, `add_nets names=`, `pref name= value=`,
