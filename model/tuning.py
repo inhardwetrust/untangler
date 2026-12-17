@@ -26,6 +26,14 @@
 # distance on the centre line (the inner line's radius may not go below
 # 0): a smaller one is raised to that.
 #
+# Pair mode ("treat as pair", the link's 5th value): the two segments are
+# one pair track. align() puts their four ends exactly at the pair's centre
+# distance across the centre line (at a point shared by two such pairs, a
+# chain, mitred: the offset of the centre polyline); the view moves a
+# point's twin with it; the meander is not drawn meanwhile (status
+# "treat"), and comes back as it was when the mode is left. An end on a pad
+# cannot move: such a pair cannot enter the mode.
+#
 # resolve() gives {(line key, segment): Shape}, only for tuned segments.
 
 import math
@@ -44,6 +52,7 @@ class Shape:
     link: str = ""                  # pair: the link id
     params: tuple = None            # (amplitude, spacing, corner, off)
     skew: float = 0.0               # pair: this line's tuned segment minus the partner's (mm)
+    flip: bool = False              # pair: the partner runs the other way (its end meets this start)
 
     @property
     def meander(self):
@@ -55,13 +64,25 @@ def is_pair(t):
     return isinstance(t, str) and bool(t)
 
 
+def link_norm(t):
+    """A pair link's values: (amplitude, spacing, corner, off, treat)."""
+    t = tuple(float(c) for c in t)
+    return t + (0.0,) * (5 - len(t)) if len(t) < 5 else t[:5]
+
+
+def treat(t, pair_tunes):
+    """The pair of tune entry t is in pair mode."""
+    p = (pair_tunes or {}).get(t) if is_pair(t) else None
+    return bool(p and len(p) > 4 and p[4])
+
+
 def params(t, pair_tunes=None):
-    """(amplitude, spacing, corner, off) of a tune entry (a pair's from its link), or None."""
+    """(amplitude, spacing, corner, off[, treat]) of a tune entry (a pair's from its link), or None."""
     if not t:
         return None
     if is_pair(t):
         p = (pair_tunes or {}).get(t)
-        return tuple(p) if p else None
+        return link_norm(p) if p else None
     t = tuple(float(c) for c in t)
     return t + (0.0,) * (4 - len(t)) if len(t) < 4 else t[:4]
 
@@ -136,9 +157,9 @@ def resolve(lines, pair_tunes, diff_pairs, tolerance, width):
         gap_of[frozenset((p, n))] = g
     for link, mem in members.items():
         t = params(link, pair_tunes)
-        straight = lambda l, s, why, partner=None: Shape(
+        straight = lambda l, s, why, partner=None, flip=False: Shape(
             [tuple(l.segments()[s][:2]), tuple(l.segments()[s][2:])], 0.0, "pair", why,
-            partner=partner, link=link, params=t)
+            partner=partner, link=link, params=t, flip=flip)
         if t is None or len(mem) != 2:
             for l, s in mem:
                 out[(l.key, s)] = straight(l, s, "broken: " + ("no such pair meander" if t is None
@@ -158,23 +179,26 @@ def resolve(lines, pair_tunes, diff_pairs, tolerance, width):
             continue
         a0x, a0y, a1x, a1y = la.segments()[sa]
         b0x, b0y, b1x, b1y = lb.segments()[sb]
-        flip = math.hypot(a0x - b1x, a0y - b1y) + math.hypot(a1x - b0x, a1y - b0y) < \
-            math.hypot(a0x - b0x, a0y - b0y) + math.hypot(a1x - b1x, a1y - b1y)
+        flip = _flip(la.segments()[sa], lb.segments()[sb])
         if flip:                            # b runs the other way: work with it turned
             b0x, b0y, b1x, b1y = b1x, b1y, b0x, b0y
+        if t[4]:                            # pair mode: straight, the twins move together
+            out[(la.key, sa)] = straight(la, sa, "treat", pa, flip)
+            out[(lb.key, sb)] = straight(lb, sb, "treat", pb, flip)
+            continue
         wa = width(la.net, la.seg_widths()[sa])
         wb = width(lb.net, lb.seg_widths()[sb])
         cd = gap + (wa + wb) / 2            # centre to centre
         e0 = math.hypot(a0x - b0x, a0y - b0y) - (wa + wb) / 2
         e1 = math.hypot(a1x - b1x, a1y - b1y) - (wa + wb) / 2
-        A, S, C, off = t
+        A, S, C, off = t[:4]
         if e0 > gap + tolerance + 1e-9 or e1 > gap + tolerance + 1e-9:
             why = f"the ends are {e0:.3f} / {e1:.3f} mm apart (gap {gap:.3f} + {tolerance:.3f})"
         elif S < gap + cd + max(wa, wb) - 1e-9:
             why = f"spacing {S:.3f} < {gap + cd + max(wa, wb):.3f} (two lines and the gap per leg)"
         if why:
-            out[(la.key, sa)] = straight(la, sa, "broken: " + why, pa)
-            out[(lb.key, sb)] = straight(lb, sb, "broken: " + why, pb)
+            out[(la.key, sa)] = straight(la, sa, "broken: " + why, pa, flip)
+            out[(lb.key, sb)] = straight(lb, sb, "broken: " + why, pb, flip)
             continue
         if off:
             out[(la.key, sa)] = straight(la, sa, "off", pa)
@@ -201,7 +225,83 @@ def resolve(lines, pair_tunes, diff_pairs, tolerance, width):
             pb_pts = pb_pts[::-1]
         la_len, lb_len = polyline_length(pa_pts), polyline_length(pb_pts)
         out[(la.key, sa)] = Shape(pa_pts, la_len - _seg_len(*la.segments()[sa]), "pair", "", pa, link, t,
-                                  skew=la_len - lb_len)
+                                  skew=la_len - lb_len, flip=flip)
         out[(lb.key, sb)] = Shape(pb_pts, lb_len - _seg_len(*lb.segments()[sb]), "pair", "", pb, link, t,
-                                  skew=lb_len - la_len)
+                                  skew=lb_len - la_len, flip=flip)
     return out
+
+
+def _flip(sa, sb):
+    """Segment b (x0, y0, x1, y1) runs against segment a: b's end is nearer a's start."""
+    a0x, a0y, a1x, a1y = sa
+    b0x, b0y, b1x, b1y = sb
+    return math.hypot(a0x - b1x, a0y - b1y) + math.hypot(a1x - b0x, a1y - b0y) < \
+        math.hypot(a0x - b0x, a0y - b0y) + math.hypot(a1x - b1x, a1y - b1y)
+
+
+def _members(lines):
+    out = {}
+    for l in lines:
+        for s, t in enumerate(l.seg_tunes()):
+            if is_pair(t):
+                out.setdefault(t, []).append((l, s))
+    return out
+
+
+def pair_mode_error(lines, link, pair_tunes, diff_pairs):
+    """Why the pair `link` cannot be in pair mode ("" if it can)."""
+    mem = _members(lines).get(link, [])
+    if len(mem) != 2:
+        return "its other half is gone (or its net hidden)"
+    (la, sa), (lb, sb) = mem
+    if not any(frozenset((p, n)) == frozenset((la.net, lb.net)) for p, n, _ in diff_pairs):
+        return "the two nets are not one diff pair"
+    for l, s in mem:
+        if s == 0 or s + 1 == len(l.mid) + 1:
+            return f"{l.net}: an end is a pad (pads do not move)"
+    return ""
+
+
+def align(lines, pair_tunes, diff_pairs, width):
+    """{line key: new mid points} putting every pair in pair mode exactly at its centre distance across
+    its centre line (the centres of the ends stay); a point shared by two of them (a chain) is mitred.
+    Pairs that cannot be in the mode are left as they are."""
+    gap_of = {frozenset((p, n)): g for p, n, g in diff_pairs}
+    groups = {}                                 # (key a, point a, key b, point b) -> [centre, [unit to a], [cd]]
+    for link, mem in _members(lines).items():
+        t = pair_tunes.get(link)
+        if not t or len(t) < 5 or not t[4] or pair_mode_error(lines, link, pair_tunes, diff_pairs):
+            continue
+        (la, sa), (lb, sb) = mem
+        gap = gap_of[frozenset((la.net, lb.net))]
+        flip = _flip(la.segments()[sa], lb.segments()[sb])
+        ib0, ib1 = (sb + 1, sb) if flip else (sb, sb + 1)
+        pa, pb = la.points(), lb.points()
+        A0, A1, B0, B1 = pa[sa], pa[sa + 1], pb[ib0], pb[ib1]
+        c0 = ((A0[0] + B0[0]) / 2, (A0[1] + B0[1]) / 2)
+        c1 = ((A1[0] + B1[0]) / 2, (A1[1] + B1[1]) / 2)
+        L = math.hypot(c1[0] - c0[0], c1[1] - c0[1])
+        if L < 1e-9:
+            continue
+        ux, uy = (c1[0] - c0[0]) / L, (c1[1] - c0[1]) / L
+        side = ((A0[0] - c0[0]) * -uy + (A0[1] - c0[1]) * ux) + ((A1[0] - c1[0]) * -uy + (A1[1] - c1[1]) * ux)
+        sg = 1.0 if side >= 0 else -1.0
+        va = (-uy * sg, ux * sg)
+        cd = gap + (width(la.net, la.seg_widths()[sa]) + width(lb.net, lb.seg_widths()[sb])) / 2
+        for ia, ib, c in ((sa, ib0, c0), (sa + 1, ib1, c1)):
+            g = groups.setdefault((la.key, ia, lb.key, ib), [c, [], []])
+            g[1].append(va); g[2].append(cd)
+    mids = {}
+    by_key = {l.key: l for l in lines}
+    for (ka, ia, kb, ib), (c, vs, cds) in groups.items():
+        vx, vy = sum(v[0] for v in vs), sum(v[1] for v in vs)
+        L = math.hypot(vx, vy)
+        if L < 1e-9:
+            continue
+        vx, vy = vx / L, vy / L
+        cos = max(0.3, min(vx * v[0] + vy * v[1] for v in vs))
+        h = sum(cds) / len(cds) / 2 / cos
+        for key, i, sgn in ((ka, ia, 1), (kb, ib, -1)):
+            m = mids.setdefault(key, [tuple(p) for p in by_key[key].mid])
+            m[i - 1] = (round(c[0] + sgn * vx * h, 4), round(c[1] + sgn * vy * h, 4))
+    return {k: m for k, m in mids.items() if m != [tuple(p) for p in by_key[k].mid]}

@@ -33,7 +33,7 @@ from kicad.live import LiveError, load_live, open_board_for
 from kicad.schematic import Schematic, SchematicError
 from kicad.pcbfile import load_pcb
 from model.connections import connection_lines, crossing_pairs, crossing_table
-from model.tuning import params, resolve
+from model.tuning import align, pair_mode_error, params, resolve
 from model.session import DEFAULT_CLASS, TRACK_WIDTH_MIN, VIA_PARAMS, SandboxItem, Session, tune_error, tune_norm
 from model.swaps import apply_swaps, final_nets, rekey_paths
 from view.sandbox_view import LINE_DEFAULT, SandboxView
@@ -158,6 +158,7 @@ class MainWindow(QMainWindow):
         self.view.point_menu.connect(lambda key, i, gpos: self.point_menu(key, i).exec(gpos))
         self.view.via_menu.connect(lambda key, gpos: self.via_menu(key).exec(gpos))
         self.view.path_changed.connect(self.change_path)
+        self.view.paths_changed.connect(self.pair_drag_done)
         self.layers = LayersPanel(self.view)
         self.view.overlays.append(self.layers)
         lp = self.layerpick = self.layers.picker
@@ -684,6 +685,9 @@ class MainWindow(QMainWindow):
                           fmt="{:.0f}", step=10, lo=0.0, hi=100.0, decimals=0),
                     Field("tune_off", "Suppress", "choice", ["off" if p[3] else "" for p in ps],
                           [("", "no (meander shown)"), ("off", "yes (straight, kept)")])]
+            if all(isinstance(t, str) for t in tunes):
+                out.append(Field("tune_treat", "Treat as pair", "choice", ["on" if p[4] else "" for p in ps],
+                                 [("", "no"), ("on", "yes: aligned, the twins move together")]))
         shapes = [self.shapes.get((l.key, i)) for _, l, i in objs]
         if any(sh and sh.kind == "pair" for sh in shapes):
             info = []
@@ -714,6 +718,10 @@ class MainWindow(QMainWindow):
             off = all(p and p[3] for p in ps)
             menu.addAction("Show meander" if off else "Suppress meander (straight, kept)",
                            lambda: self.edit_property("tune_off", "" if off else "off"))
+        if ps and all(isinstance(t, str) for t in tunes):
+            on = all(p and p[4] for p in ps)
+            menu.addAction("Leave pair mode" if on else "Treat as pair (aligned, both move together)",
+                           lambda: self.edit_property("tune_treat", "" if on else "on"))
         rm = menu.addAction("Remove meander", lambda: self.edit_property("tune", ""))
         rm.setEnabled(any(tunes))
 
@@ -931,7 +939,7 @@ class MainWindow(QMainWindow):
             if nets and value:
                 self.set_nets_width_class(nets, value)
             return
-        if name in ("tune", "tune_amp", "tune_spacing", "tune_corner", "tune_off"):
+        if name in ("tune", "tune_amp", "tune_spacing", "tune_corner", "tune_off", "tune_treat"):
             return self.edit_tunes([(l, i) for k, l, i in objs if k == "seg"], name, value)
         work = {}                                   # line key -> [line, mid, layers, widths, vias, tunes]
         for kind, l, i in objs:
@@ -988,7 +996,7 @@ class MainWindow(QMainWindow):
             link = self.session.new_pair_tune_id()
             while link in table:
                 link = "PM" + str(int(link[2:]) + 1)
-            table[link] = (d[0], max(d[1], math.ceil(need * 100 - 1e-6) / 100), d[2], 0.0)
+            table[link] = (d[0], max(d[1], math.ceil(need * 100 - 1e-6) / 100), d[2], 0.0, 0.0)
             get(la)[ia] = link
             get(lb)[ib] = link
         else:
@@ -1002,23 +1010,45 @@ class MainWindow(QMainWindow):
                     elif value == "":
                         get(l)[i] = None
                     continue
-                if not t:
+                if not t or (name == "tune_treat" and not isinstance(t, str)):
                     continue
-                k = ("tune_amp", "tune_spacing", "tune_corner", "tune_off").index(name)
+                k = ("tune_amp", "tune_spacing", "tune_corner", "tune_off", "tune_treat").index(name)
                 p = list(params(t, table) or ())
                 if not p:
                     continue
-                p[k] = (1.0 if value else 0.0) if name == "tune_off" else float(value)
+                if name == "tune_treat" and value:
+                    err = pair_mode_error(self.lines, t, table, self._dp_list())
+                    if err:
+                        self.statusBar().showMessage(f"{t}: no pair mode: {err}")
+                        continue
+                p[k] = (1.0 if value else 0.0) if name in ("tune_off", "tune_treat") else float(value)
                 if tune_error(p):
                     continue
                 if isinstance(t, str):
                     table[t] = tuple(p)
                 else:
                     get(l)[i] = tuple(p)
-        edits = [(l.a, l.b, list(l.mid), l.seg_layers(), l.seg_widths(), l.pt_vias(), tn)
-                 for l, tn in work.values() if tn != l.seg_tunes()]
+        # pair mode turned on: the ends aligned in the same step (turned off: nothing moves)
+        mids = align(self.lines, table, self._dp_list(), self.view.seg_width) if name == "tune_treat" and value else {}
+        by_key = {l.key: l for l in self.lines}
+        for key in mids:                            # pair mode on: the ends aligned in the same step
+            get(by_key[key])
+        edits = [(l.a, l.b, mids.get(l.key, list(l.mid)), l.seg_layers(), l.seg_widths(), l.pt_vias(), tn)
+                 for l, tn in work.values() if tn != l.seg_tunes() or l.key in mids]
         if edits or table != self.session.pair_tunes:
             self.change_paths(edits, pair_tunes=table)
+
+    def pair_drag_done(self, edits):
+        """A drag that moved pair twins (several lines): one undo step, then the pairs in pair mode
+        aligned exactly again (in the same step)."""
+        self.change_paths(edits)
+        mids = align(self.lines, self.session.pair_tunes, self._dp_list(), self.view.seg_width)
+        if mids:
+            for l in self.lines:
+                if l.key in mids:
+                    self.session.set_path(l.a, l.b, mids[l.key], l.seg_layers(), l.seg_widths(), l.pt_vias(),
+                                          l.seg_tunes())
+            self._paths_changed()
 
     def _paths_changed(self):
         err = self.session.save()

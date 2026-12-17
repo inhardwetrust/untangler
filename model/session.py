@@ -82,6 +82,7 @@
 #   spacing = 0.6
 #   corner = 100.0
 #   off = false                        # suppressed: drawn straight
+#   treat = false                      # pair mode: the two segments move together, aligned
 #
 # A missing or damaged file gives an empty session (the error is kept to be
 # shown); the program must start anyway.
@@ -205,7 +206,7 @@ class Session:
     via_default: tuple = DEFAULT_VIA                     # the Default via class (Project tab)
     via_classes: dict = field(default_factory=dict)      # name -> (diameter, drill, clearance), besides Default
     diff_pairs: list = field(default_factory=list)       # [name, net p, net n, gap mm], in order
-    pair_tunes: dict = field(default_factory=dict)       # pair meander link id -> (amplitude, spacing, corner, off)
+    pair_tunes: dict = field(default_factory=dict)       # pair link id -> (amplitude, spacing, corner, off, treat)
     dp_tolerance: float = DEFAULT_DP_TOLERANCE           # mm: coupled while no farther than gap + this
     tune_default: tuple = DEFAULT_TUNE                   # a new meander's (amplitude, spacing), Project tab
     net_width: dict = field(default_factory=dict)        # net -> width class name (absent: "Default")
@@ -676,7 +677,7 @@ class Session:
                                  for it in d.get("suppressed_vias", [])}
             for it in d.get("pair_meanders", []):
                 t = (float(it["amplitude"]), float(it["spacing"]), float(it.get("corner", 0.0)),
-                     1.0 if it.get("off") else 0.0)
+                     1.0 if it.get("off") else 0.0, 1.0 if it.get("treat") else 0.0)
                 if str(it["id"]) and not tune_error(t):
                     s.pair_tunes[str(it["id"])] = t
             for it in d.get("paths", []):
@@ -714,9 +715,10 @@ class Session:
             out += ["[[via_classes]]", f"name = {q(name)}"] + [f"{k} = {vp[i]!r}" for i, k in enumerate(VIA_PARAMS)] + [""]
         for name, p, n, gap in self.diff_pairs:
             out += ["[[diff_pairs]]", f"name = {q(name)}", f"p = {q(p)}", f"n = {q(n)}", f"gap = {gap!r}", ""]
-        for pid, (a_, s_, c_, off) in self.pair_tunes.items():
+        for pid, t in self.pair_tunes.items():
+            a_, s_, c_, off, tr = (tuple(t) + (0.0, 0.0))[:5]
             out += ["[[pair_meanders]]", f"id = {q(pid)}", f"amplitude = {a_!r}", f"spacing = {s_!r}",
-                    f"corner = {c_!r}", f"off = {b(off)}", ""]
+                    f"corner = {c_!r}", f"off = {b(off)}", f"treat = {b(tr)}", ""]
         for net in sorted(self.net_width):
             out += ["[[net_width_class]]", f"net = {q(net)}", f"class = {q(self.net_width[net])}", ""]
         for a, b2 in self.swaps:

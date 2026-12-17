@@ -159,6 +159,7 @@ class SandboxView(QGraphicsView):
     point_menu = Signal(str, int, QPoint)     # a right click on a point (a shown handle): line key, index in points()
     via_menu = Signal(str, QPoint)            # a right click on a KiCad via (no line there): its key, global pos
     path_changed = Signal(str, str, list, list, list, list, list)   # a, b, points, layers, widths, point vias, tunes
+    paths_changed = Signal(list)        # [(a, b, points, layers, widths, vias, tunes)]: a drag that moved pair twins
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -871,11 +872,12 @@ class SandboxView(QGraphicsView):
             if h is not None:
                 if 1 <= h[1] <= len(l.mid):             # the ends (pads) do not move
                     self._drag = [k, h[1], False]       # line, index in points(), moved
+                    self._twin_from = (l.mid[h[1] - 1], self._twins_of([(k, h[1])]))
                 return
             self._seg = {"k": k, "s": hit[1], "px": pos, "start": self.mapToScene(pos.toPoint()),
                          "mid": [tuple(p) for p in l.mid], "layers": l.seg_layers(), "widths": l.seg_widths(),
                          "vias": l.pt_vias(), "tunes": l.seg_tunes(),
-                         "moved": False}
+                         "moved": False, "twins": self._twins_of([(k, hit[1]), (k, hit[1] + 1)])}
             return
         super().mousePressEvent(event)
 
@@ -980,6 +982,9 @@ class SandboxView(QGraphicsView):
         if h is not None:                       # remove the point (not an end)
             k, i = h
             l = self.lines[k]
+            if 1 <= i <= len(l.mid) and self._in_pair_mode(l, points=[i]):
+                self._say("pair mode: leave it to remove a point of the pair")
+                return
             if 1 <= i <= len(l.mid):
                 l.widths = join_values(l.seg_widths(), len(l.mid), i - 1)
                 l.vias = point_removed(l.pt_vias(), len(l.mid), i - 1)
@@ -994,6 +999,9 @@ class SandboxView(QGraphicsView):
             return
         k, s = hit
         l = self.lines[k]
+        if self._in_pair_mode(l, segments=[s]):
+            self._say("pair mode: leave it to add a point to the pair")
+            return
         sp = self.mapToScene(pos.toPoint())
         pts = l.points()
         _, t = _seg_dist(sp.x(), sp.y(), *pts[s], *pts[s + 1])
@@ -1041,12 +1049,60 @@ class SandboxView(QGraphicsView):
             out.insert(0, out[0])
         return out
 
-    def _commit(self, k):
+    def _commit(self, k, twins=()):
         l = self.lines[k]
         self._redraw_line(k)
         self._handles()
+        if twins:                                   # pair twins moved too: all the lines in one step
+            ks = [k] + sorted({kk for kk, _, _ in twins} - {k})
+            self.paths_changed.emit([(x.a, x.b, [tuple(p) for p in x.mid], x.seg_layers(), x.seg_widths(),
+                                      x.pt_vias(), x.seg_tunes()) for x in (self.lines[kk] for kk in ks)])
+            return
         self.path_changed.emit(l.a, l.b, [tuple(p) for p in l.mid], l.seg_layers(), l.seg_widths(), l.pt_vias(),
                                l.seg_tunes())
+
+    # ---- pair mode: twins ----
+    def _treat_shape(self, key, s):
+        sh = self.shapes.get((key, s))
+        return sh if sh and sh.kind == "pair" and sh.status == "treat" and sh.partner else None
+
+    def _twins_of(self, points):
+        """[(line, point, (x, y) now)]: the points of the other halves that move with the given points
+        [(line, point index in points())] (pairs in pair mode, see model/tuning.py)."""
+        out, seen = [], set(points)
+        todo = list(points)
+        while todo:                                 # a chain: twins of twins (never back to the same point)
+            k, i = todo.pop()
+            l = self.lines[k]
+            for s in (i - 1, i):
+                sh = self._treat_shape(l.key, s)
+                if sh is None:
+                    continue
+                k2 = self.index.get(sh.partner[0])
+                if k2 is None:
+                    continue
+                s2 = sh.partner[1]
+                start = s == i
+                i2 = (s2 + 1 if sh.flip else s2) if start else (s2 if sh.flip else s2 + 1)
+                if (k2, i2) not in seen and 1 <= i2 <= len(self.lines[k2].mid):
+                    seen.add((k2, i2))
+                    out.append((k2, i2, tuple(self.lines[k2].mid[i2 - 1])))
+        return out
+
+    def _move_twins(self, twins, dx, dy):
+        for k2, i2, (x, y) in twins:
+            self.lines[k2].mid[i2 - 1] = (x + dx, y + dy)
+        for k2 in {t[0] for t in twins}:
+            self._redraw_line(k2)
+
+    def _in_pair_mode(self, l, points=(), segments=()):
+        return any(self._treat_shape(l.key, s) for s in segments) or \
+            any(self._treat_shape(l.key, s) for i in points for s in (i - 1, i))
+
+    def _say(self, text):
+        w = self.window()
+        if hasattr(w, "statusBar"):
+            w.statusBar().showMessage(text)
 
     def mouseReleaseEvent(self, event):
         if self._pan is not None and event.button() in (Qt.MiddleButton, Qt.RightButton):
@@ -1062,14 +1118,14 @@ class SandboxView(QGraphicsView):
         if self._seg is not None and event.button() == Qt.LeftButton:
             seg, self._seg = self._seg, None
             if seg["moved"]:
-                self._commit(seg["k"])
+                self._commit(seg["k"], seg["twins"])
                 self.selection_changed.emit()
             return
         if self._drag is not None and event.button() == Qt.LeftButton:
             k, _, moved = self._drag
             self._drag = None
             if moved:
-                self._commit(k)
+                self._commit(k, self._twin_from[1])
                 self.selection_changed.emit()
             return
         super().mouseReleaseEvent(event)
@@ -1099,6 +1155,7 @@ class SandboxView(QGraphicsView):
             l.tunes = tunes_after_segment_move(seg["tunes"], seg["s"], len(seg["mid"]))
             s0 = seg["s"] + (1 if seg["s"] == 0 else 0)          # a point was made at pad a: the segment moved on
             self.objects = {("seg", l.key, s0)}
+            self._move_twins(seg["twins"], sp.x() - seg["start"].x(), sp.y() - seg["start"].y())
             self._redraw_line(k)
             self._handles()
             return
@@ -1106,6 +1163,8 @@ class SandboxView(QGraphicsView):
             k, i, _ = self._drag
             self._drag[2] = True
             self.lines[k].mid[i - 1] = (sp.x(), sp.y())
+            (fx, fy), twins = self._twin_from
+            self._move_twins(twins, sp.x() - fx, sp.y() - fy)
             self._redraw_line(k)
             for item, hk, hi in self.handles:
                 if (hk, hi) == (k, i):

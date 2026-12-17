@@ -56,7 +56,8 @@ draft lines, dumb swaps, and pushing the result back to KiCad.
   `checks/check_pairs.py` (diff pairs: tab, coupling zigzags, partner highlight),
   `checks/check_tunes.py` (length tuning: meander model, a segment's meander, length delta),
   `checks/check_control.py` (the control channel: reads in numbers, edits, undo, busy),
-  `checks/check_pair_tunes.py` (pair meanders: link, centre line, broken, suppress, re-pair)
+  `checks/check_pair_tunes.py` (pair meanders: link, centre line, broken, suppress, re-pair),
+  `checks/check_pair_mode.py` (treat as pair: alignment, mitred chains, twin drags; real mouse)
   (offscreen; with --keep it saves two screenshots).
 - `model/` plain data, no Qt, no kipy: `board.py`, `connections.py`
   (MST lines, crossings), `session.py`.
@@ -107,8 +108,10 @@ directly while the window runs.
     a pair's half: the link's), true = its own with the Project's default,
     false = none, "pair" = the two given segments (P and N of one diff
     pair) share a pair meander; tune_off: true = suppressed (straight,
-    kept)); `routes` shows a segment's tune kind, status, link, partner,
-    skew,
+    kept); pair_mode: true = aligned pair track, false = left (a point
+    moved through `edit` does not take its twin: move both lines with
+    `set_route`)); `routes` shows a segment's tune kind, status, link,
+    partner, skew, pair_mode,
   - `net_width_class nets= name=`, `add_nets names=`, `pref name= value=`,
     `undo`, `redo`.
 - After an edit: read the numbers back (`routes` / `net`), then a

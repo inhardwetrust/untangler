@@ -230,12 +230,12 @@ def _line_info(window, l):
         total, straight = total + real, straight + L
         tune = None
         if sh:
-            a_, s_, c_, off = sh.params or (0, 0, 0, 0)
+            a_, s_, c_, off = (tuple(sh.params or ()) + (0, 0, 0, 0))[:4]
             tune = {"kind": sh.kind, "amplitude": a_, "spacing": s_, "corner": c_, "suppressed": bool(off),
                     "added": _r(sh.added), "status": sh.status}
             if sh.kind == "pair":
                 tune.update({"link": sh.link, "partner": list(sh.partner) if sh.partner else None,
-                             "skew": _r(sh.skew)})
+                             "skew": _r(sh.skew), "pair_mode": sh.status == "treat"})
         segs.append({"index": s, "layer": layers[s], "width_class": widths[s],
                      "width_mm": _r(v.seg_width(l.net, widths[s])), "length": _r(real), "straight": _r(L),
                      "tune": tune})
@@ -402,13 +402,16 @@ def set_route(window, a, b, points, layers=None, widths=None, vias=None, tunes=N
     return _line_info(window, _line(window, key))
 
 
-def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=None, x=None, y=None):
+def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=None, pair_mode=None,
+         x=None, y=None):
     """Set properties of objects ([kind, key, index]) in one undo step. Segments: layer ("" none), width
     (a width class, "" = the net's), tune (false: none; true: its own, the Project's default; "pair":
     the two given segments, one of each net of a diff pair, share a pair meander; [amplitude, spacing,
     corner %]: the parameters, of its own meander or of its pair's link), tune_off (true: suppressed,
-    drawn straight; false: shown). Points: via (a via class, "" Default), x / y (not the pads).
-    tune true / false / "pair" and tune_off are steps of their own."""
+    drawn straight; false: shown), pair_mode (true: the pair's ends aligned, they move together, no
+    meander drawn; false: left). Points: via (a via class, "" Default), x / y (not the pads).
+    tune true / false / "pair", tune_off and pair_mode are steps of their own. In pair mode a point
+    moved here does not take its twin along: use set_route for both lines, or leave the mode."""
     _busy(window)
     s = window.session
     if width is not None and width not in s.width_class_names() and width != "":
@@ -425,6 +428,8 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=
         tune = None
     if tune_off is not None:
         window.edit_tunes(segs, "tune_off", "off" if tune_off else "")
+    if pair_mode is not None:
+        window.edit_tunes(segs, "tune_treat", "on" if pair_mode else "")
     table = None
     if isinstance(tune, list):
         t = tuple(float(c) for c in tune)
@@ -444,8 +449,8 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=
             if table is not None:
                 cur = w[5][i]
                 if isinstance(cur, str):            # a pair's half: the link's parameters (suppressed kept)
-                    off = (table.get(cur) or (0, 0, 0, 0.0))[3]
-                    table[cur] = tune[:3] + (off,)
+                    rest = tuple(table.get(cur) or (0, 0, 0, 0.0, 0.0))[3:5]
+                    table[cur] = tune[:3] + rest
                 else:
                     w[5][i] = tune[:3] + ((cur[3] if cur and len(cur) > 3 else 0.0),)
         elif kind == "pt" and 0 <= i <= len(l.mid) + 1:

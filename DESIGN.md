@@ -166,6 +166,19 @@ Two parts, a splitter:
     the link on the first half only. Clear net drops the links of its
     segments (the other halves too). One shape source for all: the view
     draws `resolve()`'s polylines, lengths everywhere use them.
+  - **Pair mode** ("Treat as pair: yes" in Properties, "Treat as pair" /
+    "Leave pair mode" in the menu of a paired segment): the two segments
+    are one pair track. Turning it on moves their four ends exactly to the
+    pair's centre distance across the centre line through the ends'
+    centres (one undo step); where two pairs in the mode share a point (a
+    chain) it is mitred (the offset of the centre polyline). Dragging a
+    point (or a segment) of one half takes its twin along (twins of twins
+    in a chain), all lines one undo step, then aligned exactly again.
+    Meanwhile no meander is drawn ("treat"); leaving the mode moves
+    nothing and brings the meander back as it was (suppressed stays
+    suppressed). No points can be added to or removed from these segments
+    in the mode (leave it first). A pair with an end on a pad cannot enter
+    it (pads do not move). Kept as the link's `treat` in session.toml.
   - **Suppress** (single and pair meanders): "Suppress: yes" in Properties
     or "Suppress meander" / "Show meander" in the menu: drawn straight, no
     added length, the meander kept (to move the segment, then back).
