@@ -1,6 +1,7 @@
 # CLAUDE.md — Untangler
 
-Context for Claude sessions. Read this first, then `DESIGN.md`.
+Context for Claude sessions. Read this first, then `DESIGN.md`; `ANALYSIS.md`
+holds the ideas for routing quality measures (not built yet).
 
 Untangler ("интерактивный распутыватель") is a separate, project-independent
 window. File > Open Project picks
