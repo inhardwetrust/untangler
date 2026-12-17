@@ -194,6 +194,10 @@ Two parts, a splitter:
     first leg's side (0 .. +A), -100 all on the other, between: uneven
     (+50: -A/4 .. +3A/4). The leads stay on the segment. Percent, not mm,
     so a one-sided meander stays one-sided when the amplitude changes.
+    A level (crests or troughs) closer to the segment than its two
+    corners need (2 x the radius; a pair: at least the centre distance)
+    is put onto the segment: no tiny leg, whose corners would loop on a
+    pair's offset lines (+90 on a round pair is then one-sided).
     The added length is measured on the polyline (one-sided: about the
     same as centred, +-A by the steps' parity). Kept: a single meander
     `[a, s, corner, off, bias]` (bias 0: as before), a pair's `bias` in

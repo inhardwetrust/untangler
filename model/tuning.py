@@ -249,7 +249,7 @@ def resolve(lines, pair_tunes, diff_pairs, tolerance, width):
         r = C / 100 * S / 2
         if 0 < r < cd / 2:                  # the inner line needs a radius >= 0
             C = min(100.0, cd / 2 / (S / 2) * 100)
-        centre = meander_points(c0[0], c0[1], c1[0], c1[1], A, S, C, t[5])
+        centre = meander_points(c0[0], c0[1], c1[0], c1[1], A, S, C, t[5], cd)
         # its area, known also while not drawn (suppressed, broken by the ends' gap)
         boxes[link] = meander_box(c0, c1, [offset_polyline(centre, cd / 2), offset_polyline(centre, -cd / 2)],
                                   max(wa, wb) / 2) if len(centre) > 2 else None

@@ -48,7 +48,9 @@ check(abs(max(ys(-100))) < 1e-9 and abs(min(ys(-100)) + 1.0) < 1e-9, "bias -100:
 check(abs(max(ys(50)) - 0.75) < 1e-9 and abs(min(ys(50)) + 0.25) < 1e-9, "bias +50: -A/4 .. +3A/4")
 for b in (100, -100, 50):
     p = meander_points(0, 0, L, 0, A, S, 0, b)
-    check(p[0] == (0, 0) and p[-1] == (L, 0) and p[1] == (S, 0), f"bias {b}: the leads stay on the segment")
+    first_off = next(q[0] for q in p if abs(q[1]) > 1e-9)
+    check(p[0] == (0, 0) and p[-1] == (L, 0) and abs(p[1][1]) < 1e-9 and first_off >= S - 1e-9,
+          f"bias {b}: the leads stay on the segment")
     check(all(abs(q[0] - r[0]) + abs(q[1] - r[1]) > 1e-9 for q, r in zip(p, p[1:])), f"bias {b}: no point twice")
     check(abs(polyline_length(p) - L - meander_added(L, A, S, 0, b)) < 1e-9, f"bias {b}: added = the polyline's")
     pr = meander_points(0, 0, L, 0, A, S, 100, b)
@@ -120,6 +122,29 @@ check(abs(sp.box["across"] - (1.5 + cd + tw)) < 1e-6, f"pair +100: area across {
 dmin = min(math.hypot(x - a, y - b) for x, y in sp.pts for a, b in sn.pts)
 check(dmin > cd - 1e-6, f"pair +100: the lines keep the centre distance ({dmin:.4f} >= {cd:.4f})")
 check(abs(sp.added - (polyline_length(sp.pts) - 10)) < 0.2, f"pair +100: added {sp.added:.3f} on the polyline (bias 0: {a0:.3f}; even n: the same)")
+
+# a level near the segment (bias 80..95, round, pair): no tiny legs, the lines never cross themselves
+
+
+def crosses(pts):
+    """The polyline crosses itself (two non-neighbouring pieces intersect)."""
+    def inter(a, b, c, d):
+        o = lambda p, q, r: (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        return o(a, b, c) * o(a, b, d) < -1e-15 and o(c, d, a) * o(c, d, b) < -1e-15
+    seg = list(zip(pts, pts[1:]))
+    return any(inter(*seg[i], *seg[j]) for i in range(len(seg)) for j in range(i + 2, len(seg)))
+
+
+w.edit_property("tune_corner", 100.0); w.edit_property("tune_spacing", 0.5); w.edit_property("tune_amp", 1.0)
+for b in (80.0, 90.0, 95.0, -90.0):
+    w.edit_property("tune_bias", b); app.processEvents()
+    sp, sn = w.shapes[(kp, 1)], w.shapes[(kn, 1)]
+    check(not sp.status and sp.meander and not crosses(sp.pts) and not crosses(sn.pts),
+          f"pair bias {b:+.0f}, round: built, neither line crosses itself")
+p = meander_points(0, 0, 10, 0, 1.0, 0.5, 100, 90)
+check(min(q[1] for q in p) > -1e-9, "single bias 90, round: the troughs (0.05 off) put onto the segment")
+w.edit_property("tune_corner", 0.0); w.edit_property("tune_spacing", 0.7); w.edit_property("tune_amp", 1.5)
+w.edit_property("tune_bias", 100.0); app.processEvents()
 
 # session.toml round trip
 w.session.save()

@@ -18,7 +18,10 @@
 #              (0 .. +A), -100 all to the other (0 .. -A), between: uneven.
 #              The leads stay on the segment; the legs from / to it are
 #              then shorter or longer: the added length is measured on the
-#              polyline.
+#              polyline. A level (crests or troughs) closer to the segment
+#              than its two corners need (2 x the radius; a pair: also the
+#              centre distance, min_leg) goes onto the segment: no tiny leg
+#              (its corners would loop on a pair's offset lines).
 
 import math
 
@@ -65,10 +68,11 @@ def _fillet(pts, r, per_quarter=8):
     return out
 
 
-def meander_points(x0, y0, x1, y1, amplitude, spacing, corner=0.0, bias=0.0):
+def meander_points(x0, y0, x1, y1, amplitude, spacing, corner=0.0, bias=0.0, min_leg=0.0):
     """The meander's polyline from (x0, y0) to (x1, y1) (the straight segment when it does not fit).
     corner: the corners' radius, % of spacing / 2 (0: square, 100: round turns); bias: the wave's
-    middle off the segment, % of A/2, + to the first leg's side (-100..100)."""
+    middle off the segment, % of A/2, + to the first leg's side (-100..100); min_leg: a level nearer
+    the segment than this (or than two corners) goes onto it."""
     L = math.hypot(x1 - x0, y1 - y0)
     n = meander_steps(L, spacing)
     if n < 1 or amplitude <= 0:
@@ -77,34 +81,46 @@ def meander_points(x0, y0, x1, y1, amplitude, spacing, corner=0.0, bias=0.0):
     vx, vy = -uy, ux                        # across, to the left
     h = amplitude / 2
     o = max(-100.0, min(100.0, bias)) / 100 * h      # the wave's middle, across
+    near = max(min_leg, 2 * max(0.0, min(100.0, corner)) / 100 * spacing / 2) - 1e-9
+    lv = {s_: (0.0 if abs(h * s_ + o) < near else h * s_ + o) for s_ in (1, -1)}   # crests, troughs
     at = lambda u, v: (x0 + ux * u + vx * v, y0 + uy * u + vy * v)
     pts = [at(0, 0), at(spacing, 0)]
     side = 1
     for i in range(n + 1):
         u = spacing * (1 + i)
         if i == 0:
-            pts.append(at(u, h * side + o))
+            pts.append(at(u, lv[side]))
         else:
-            pts.append(at(u, h * side + o))     # the step along, then the leg across
+            pts.append(at(u, lv[side]))         # the step along, then the leg across
             side = -side
             if i < n:
-                pts.append(at(u, h * side + o))
+                pts.append(at(u, lv[side]))
     pts.append(at(spacing * (n + 1), 0))
     pts.append(at(L, 0))
-    out = [pts[0]]                          # a leg of 0 (bias +-100: a trough on the segment): no point twice
+    out = [pts[0]]                          # a leg of 0 (a level on the segment): no point twice, none in line
     for p in pts[1:]:
         if abs(p[0] - out[-1][0]) + abs(p[1] - out[-1][1]) > 1e-9:
-            out.append(p)
-    return _fillet(out, max(0.0, min(100.0, corner)) / 100 * spacing / 2)
+            if len(out) > 1 and abs((out[-1][0] - out[-2][0]) * (p[1] - out[-1][1]) -
+                                    (out[-1][1] - out[-2][1]) * (p[0] - out[-1][0])) < 1e-12 and \
+                    (out[-1][0] - out[-2][0]) * (p[0] - out[-1][0]) + (out[-1][1] - out[-2][1]) * (p[1] - out[-1][1]) > 0:
+                out[-1] = p                 # straight on: one piece
+            else:
+                out.append(p)
+    f = _fillet(out, max(0.0, min(100.0, corner)) / 100 * spacing / 2)
+    res = [f[0]]                            # two arcs meeting at one tangent point: once (a pair's offset kinks)
+    for p in f[1:]:
+        if abs(p[0] - res[-1][0]) + abs(p[1] - res[-1][1]) > 1e-9:
+            res.append(p)
+    return res
 
 
-def meander_added(length, amplitude, spacing, corner=0.0, bias=0.0):
+def meander_added(length, amplitude, spacing, corner=0.0, bias=0.0, min_leg=0.0):
     """mm the meander adds to a segment of `length` (square, no bias: exactly n x amplitude)."""
     if amplitude <= 0 or meander_steps(length, spacing) < 1:
         return 0.0
     if corner <= 0 and not bias:
         return meander_steps(length, spacing) * amplitude
-    return polyline_length(meander_points(0.0, 0.0, length, 0.0, amplitude, spacing, corner, bias)) - length
+    return polyline_length(meander_points(0.0, 0.0, length, 0.0, amplitude, spacing, corner, bias, min_leg)) - length
 
 
 def polyline_length(pts):
