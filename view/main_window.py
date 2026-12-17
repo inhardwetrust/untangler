@@ -33,7 +33,7 @@ from kicad.live import LiveError, load_live, open_board_for
 from kicad.schematic import Schematic, SchematicError
 from kicad.pcbfile import load_pcb
 from model.connections import connection_lines, crossing_pairs, crossing_table
-from model.tuning import align, pair_mode_error, params, resolve
+from model.tuning import TUNE_KEYS, align, pair_mode_error, params, resolve, single_entry
 from model.session import DEFAULT_CLASS, TRACK_WIDTH_MIN, VIA_PARAMS, SandboxItem, Session, tune_error, tune_norm
 from model.swaps import apply_swaps, final_nets, rekey_paths
 from view.sandbox_view import LINE_DEFAULT, SandboxView
@@ -683,6 +683,8 @@ class MainWindow(QMainWindow):
                           step=0.05, lo=TRACK_WIDTH_MIN, hi=50.0),
                     Field("tune_corner", "Corner, %", "float", [p[2] for p in ps],
                           fmt="{:.0f}", step=10, lo=0.0, hi=100.0, decimals=0),
+                    Field("tune_bias", "Bias, %", "float", [p[5] for p in ps],
+                          fmt="{:.0f}", step=10, lo=-100.0, hi=100.0, decimals=0),
                     Field("tune_off", "Suppress", "choice", ["off" if p[3] else "" for p in ps],
                           [("", "no (meander shown)"), ("off", "yes (straight, kept)")])]
             if all(isinstance(t, str) for t in tunes):
@@ -947,7 +949,7 @@ class MainWindow(QMainWindow):
             if nets and value:
                 self.set_nets_width_class(nets, value)
             return
-        if name in ("tune", "tune_amp", "tune_spacing", "tune_corner", "tune_off", "tune_treat"):
+        if name == "tune" or name in TUNE_KEYS:
             return self.edit_tunes([(l, i) for k, l, i in objs if k == "seg"], name, value)
         work = {}                                   # line key -> [line, mid, layers, widths, vias, tunes]
         for kind, l, i in objs:
@@ -971,7 +973,8 @@ class MainWindow(QMainWindow):
         """Meanders of segments [(line, index)] in one undo step:
         tune "" (none) / "on" (its own, the Project's default) / "pair" (the two segments, one of each net
         of a diff pair, share one: a segment's old pair is undone, its other half loses it); tune_amp /
-        tune_spacing / tune_corner (a pair's goes to its link); tune_off "off" / "" (suppressed or not)."""
+        tune_spacing / tune_corner / tune_bias (a pair's goes to its link); tune_off "off" / "" (suppressed
+        or not)."""
         table = dict(self.session.pair_tunes)
         work = {}                                   # line key -> [line, tunes]
         get = lambda l: work.setdefault(l.key, [l, l.seg_tunes()])[1]
@@ -1020,7 +1023,7 @@ class MainWindow(QMainWindow):
                     continue
                 if not t or (name == "tune_treat" and not isinstance(t, str)):
                     continue
-                k = ("tune_amp", "tune_spacing", "tune_corner", "tune_off", "tune_treat").index(name)
+                k = TUNE_KEYS.index(name)
                 p = list(params(t, table) or ())
                 if not p:
                     continue
@@ -1035,7 +1038,7 @@ class MainWindow(QMainWindow):
                 if isinstance(t, str):
                     table[t] = tuple(p)
                 else:
-                    get(l)[i] = tuple(p)
+                    get(l)[i] = tune_norm(single_entry(p))
         # pair mode turned on: the ends aligned in the same step (turned off: nothing moves)
         mids = align(self.lines, table, self._dp_list(), self.view.seg_width) if name == "tune_treat" and value else {}
         by_key = {l.key: l for l in self.lines}

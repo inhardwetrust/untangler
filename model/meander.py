@@ -13,6 +13,12 @@
 #              %"): 0 square, 100 round U-turns; each corner an arc tangent
 #              to both pieces (never more than half of either). Rounded, the
 #              added length is measured on the polyline.
+#   bias:      where the wave swings, % of A/2 (the "DC part"): 0 centred on
+#              the segment (+-A/2), +100 all to the side of the first leg
+#              (0 .. +A), -100 all to the other (0 .. -A), between: uneven.
+#              The leads stay on the segment; the legs from / to it are
+#              then shorter or longer: the added length is measured on the
+#              polyline.
 
 import math
 
@@ -59,9 +65,10 @@ def _fillet(pts, r, per_quarter=8):
     return out
 
 
-def meander_points(x0, y0, x1, y1, amplitude, spacing, corner=0.0):
+def meander_points(x0, y0, x1, y1, amplitude, spacing, corner=0.0, bias=0.0):
     """The meander's polyline from (x0, y0) to (x1, y1) (the straight segment when it does not fit).
-    corner: the corners' radius, % of spacing / 2 (0: square, 100: round turns)."""
+    corner: the corners' radius, % of spacing / 2 (0: square, 100: round turns); bias: the wave's
+    middle off the segment, % of A/2, + to the first leg's side (-100..100)."""
     L = math.hypot(x1 - x0, y1 - y0)
     n = meander_steps(L, spacing)
     if n < 1 or amplitude <= 0:
@@ -69,30 +76,35 @@ def meander_points(x0, y0, x1, y1, amplitude, spacing, corner=0.0):
     ux, uy = (x1 - x0) / L, (y1 - y0) / L
     vx, vy = -uy, ux                        # across, to the left
     h = amplitude / 2
+    o = max(-100.0, min(100.0, bias)) / 100 * h      # the wave's middle, across
     at = lambda u, v: (x0 + ux * u + vx * v, y0 + uy * u + vy * v)
     pts = [at(0, 0), at(spacing, 0)]
     side = 1
     for i in range(n + 1):
         u = spacing * (1 + i)
         if i == 0:
-            pts.append(at(u, h * side))
+            pts.append(at(u, h * side + o))
         else:
-            pts.append(at(u, h * side))     # the step along, then the leg across
+            pts.append(at(u, h * side + o))     # the step along, then the leg across
             side = -side
             if i < n:
-                pts.append(at(u, h * side))
+                pts.append(at(u, h * side + o))
     pts.append(at(spacing * (n + 1), 0))
     pts.append(at(L, 0))
-    return _fillet(pts, max(0.0, min(100.0, corner)) / 100 * spacing / 2)
+    out = [pts[0]]                          # a leg of 0 (bias +-100: a trough on the segment): no point twice
+    for p in pts[1:]:
+        if abs(p[0] - out[-1][0]) + abs(p[1] - out[-1][1]) > 1e-9:
+            out.append(p)
+    return _fillet(out, max(0.0, min(100.0, corner)) / 100 * spacing / 2)
 
 
-def meander_added(length, amplitude, spacing, corner=0.0):
-    """mm the meander adds to a segment of `length` (square: exactly n x amplitude)."""
+def meander_added(length, amplitude, spacing, corner=0.0, bias=0.0):
+    """mm the meander adds to a segment of `length` (square, no bias: exactly n x amplitude)."""
     if amplitude <= 0 or meander_steps(length, spacing) < 1:
         return 0.0
-    if corner <= 0:
+    if corner <= 0 and not bias:
         return meander_steps(length, spacing) * amplitude
-    return polyline_length(meander_points(0.0, 0.0, length, 0.0, amplitude, spacing, corner)) - length
+    return polyline_length(meander_points(0.0, 0.0, length, 0.0, amplitude, spacing, corner, bias)) - length
 
 
 def polyline_length(pts):

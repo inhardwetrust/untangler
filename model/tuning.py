@@ -6,11 +6,12 @@
 #
 # A segment's tune entry (Line.tunes, session paths):
 #   None                         no meander
-#   (amplitude, spacing, corner, off)   its own meander (model/meander.py);
-#                                off = 1: suppressed (drawn straight, kept)
+#   (amplitude, spacing, corner, off[, bias])   its own meander (model/meander.py);
+#                                off = 1: suppressed (drawn straight, kept);
+#                                bias: the wave's middle off the segment, % of A/2
 #   "PM1"                        one half of a pair meander: the link's id.
 # A pair meander links one segment of each net of a diff pair; its
-# parameters (amplitude, spacing, corner, off) live in the link
+# parameters (amplitude, spacing, corner, off, treat, bias) live in the link
 # (Session.pair_tunes), not in either segment. Exactly two segments carry
 # the id. The meander is built on the centre line between the two
 # segments' starts and ends, and drawn as two lines at the pair's spacing
@@ -40,6 +41,15 @@
 # (suppressed, pair mode, broken by the ends' gap), so one sees what room it
 # needs before turning it on. None when it does not fit.
 #
+# Bias (both kinds): the wave's middle moved across, % of A/2, + to the
+# first leg's side: 0 as before (+-A/2), +-100 all to one side, between
+# uneven. A pair's is on its centre line (the first leg's side of the line
+# from the first half's start).
+#
+# params() gives every tune entry as one 6-tuple
+# (amplitude, spacing, corner, off, treat, bias); a single meander's treat
+# is 0. TUNE_KEYS names its places (the Properties / edit names).
+#
 # resolve() gives {(line key, segment): Shape}, only for tuned segments.
 
 import math
@@ -56,7 +66,7 @@ class Shape:
     status: str = ""                # "" | "off" | "does not fit" | "broken: <why>"
     partner: tuple = None           # pair: (line key, segment) of the other half
     link: str = ""                  # pair: the link id
-    params: tuple = None            # (amplitude, spacing, corner, off)
+    params: tuple = None            # (amplitude, spacing, corner, off, treat, bias)
     skew: float = 0.0               # pair: this line's tuned segment minus the partner's (mm)
     flip: bool = False              # pair: the partner runs the other way (its end meets this start)
     box: dict = None                # the meander's area (see meander_box), None: does not fit
@@ -67,14 +77,17 @@ class Shape:
         return len(self.pts) > 2
 
 
+TUNE_KEYS = ("tune_amp", "tune_spacing", "tune_corner", "tune_off", "tune_treat", "tune_bias")
+
+
 def is_pair(t):
     return isinstance(t, str) and bool(t)
 
 
 def link_norm(t):
-    """A pair link's values: (amplitude, spacing, corner, off, treat)."""
+    """A pair link's values: (amplitude, spacing, corner, off, treat, bias)."""
     t = tuple(float(c) for c in t)
-    return t + (0.0,) * (5 - len(t)) if len(t) < 5 else t[:5]
+    return t + (0.0,) * (6 - len(t)) if len(t) < 6 else t[:6]
 
 
 def treat(t, pair_tunes):
@@ -84,14 +97,21 @@ def treat(t, pair_tunes):
 
 
 def params(t, pair_tunes=None):
-    """(amplitude, spacing, corner, off[, treat]) of a tune entry (a pair's from its link), or None."""
+    """(amplitude, spacing, corner, off, treat, bias) of a tune entry (a pair's from its link), or None."""
     if not t:
         return None
     if is_pair(t):
         p = (pair_tunes or {}).get(t)
         return link_norm(p) if p else None
     t = tuple(float(c) for c in t)
-    return t + (0.0,) * (4 - len(t)) if len(t) < 4 else t[:4]
+    t = t + (0.0,) * (5 - len(t)) if len(t) < 5 else t[:5]
+    return t[:4] + (0.0, t[4])
+
+
+def single_entry(p):
+    """A single meander's tune entry from params' 6-tuple: (a, s, corner, off), with bias (a, s, corner, off, bias)."""
+    p = tuple(p)
+    return p[:4] + ((p[5],) if len(p) > 5 and p[5] else ())
 
 
 def _clean(pts, eps=1e-6):
@@ -164,8 +184,8 @@ def meander_box(c0, c1, polylines, half):
 
 def _single(seg, t, w=0.0):
     x0, y0, x1, y1 = seg
-    a, s, c, off = t
-    pts = meander_points(x0, y0, x1, y1, a, s, c)
+    a, s, c, off, _, bias = t
+    pts = meander_points(x0, y0, x1, y1, a, s, c, bias)
     box = meander_box((x0, y0), (x1, y1), [pts], w / 2)     # known also while suppressed
     if off:
         return Shape([(x0, y0), (x1, y1)], 0.0, "single", "off", params=t, box=box)
@@ -227,7 +247,7 @@ def resolve(lines, pair_tunes, diff_pairs, tolerance, width):
         r = C / 100 * S / 2
         if 0 < r < cd / 2:                  # the inner line needs a radius >= 0
             C = min(100.0, cd / 2 / (S / 2) * 100)
-        centre = meander_points(c0[0], c0[1], c1[0], c1[1], A, S, C)
+        centre = meander_points(c0[0], c0[1], c1[0], c1[1], A, S, C, t[5])
         # its area, known also while not drawn (pair mode, suppressed, broken by the ends' gap)
         boxes[link] = meander_box(c0, c1, [offset_polyline(centre, cd / 2), offset_polyline(centre, -cd / 2)],
                                   max(wa, wb) / 2) if len(centre) > 2 else None

@@ -58,7 +58,8 @@ draft lines, dumb swaps, and pushing the result back to KiCad.
   `checks/check_control.py` (the control channel: reads in numbers, edits, undo, busy),
   `checks/check_pair_tunes.py` (pair meanders: link, centre line, broken, suppress, re-pair),
   `checks/check_pair_mode.py` (treat as pair: alignment, mitred chains, twin drags; real mouse),
-  `checks/check_tune_box.py` (the meander's area against the drawn copper)
+  `checks/check_tune_box.py` (the meander's area against the drawn copper),
+  `checks/check_tune_bias.py` (bias: one-sided / uneven meanders, single and pair)
   (offscreen; with --keep it saves two screenshots).
 - `model/` plain data, no Qt, no kipy: `board.py`, `connections.py`
   (MST lines, crossings), `session.py`.
@@ -105,14 +106,16 @@ directly while the window runs.
   - `set_route a= b= points= [layers= widths= vias= tunes=]` (a line's
     whole route from pad a),
   - `edit objects= [layer= width= via= tune= tune_off= x= y=]` (several
-    properties, one undo step; tune: `[amplitude, spacing, corner %]` (on
-    a pair's half: the link's), true = its own with the Project's default,
+    properties, one undo step; tune: `[amplitude, spacing, corner %
+    (, bias %)]` (on a pair's half: the link's; bias: the wave's middle
+    off the segment, % of A/2, + to the first leg's side, +-100 one-sided;
+    left out: kept), true = its own with the Project's default,
     false = none, "pair" = the two given segments (P and N of one diff
     pair) share a pair meander; tune_off: true = suppressed (straight,
     kept); pair_mode: true = aligned pair track, false = left (a point
     moved through `edit` does not take its twin: move both lines with
     `set_route`)); `routes` shows a segment's tune kind, status, link,
-    partner, skew, pair_mode, box (the meander's copper area: along,
+    partner, skew, pair_mode, bias, box (the meander's copper area: along,
     across, corners, bounds; clearance not included: check neighbours
     against bounds + clearance before turning a meander on),
   - `net_width_class nets= name=`, `add_nets names=`, `pref name= value=`,

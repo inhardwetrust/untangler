@@ -166,6 +166,17 @@ Two parts, a splitter:
     the link on the first half only. Clear net drops the links of its
     segments (the other halves too). One shape source for all: the view
     draws `resolve()`'s polylines, lengths everywhere use them.
+  - **Bias** (Properties "Bias, %", single and pair meanders; control
+    `tune=[a, s, corner, bias]`, `routes` tune.bias): the wave's middle
+    moved across the segment (a pair: its centre line), % of A/2, + to
+    the side of the first leg: 0 as before (+-A/2), +100 all on the
+    first leg's side (0 .. +A), -100 all on the other, between: uneven
+    (+50: -A/4 .. +3A/4). The leads stay on the segment. Percent, not mm,
+    so a one-sided meander stays one-sided when the amplitude changes.
+    The added length is measured on the polyline (one-sided: about the
+    same as centred, +-A by the steps' parity). Kept: a single meander
+    `[a, s, corner, off, bias]` (bias 0: as before), a pair's `bias` in
+    `[[pair_meanders]]` (absent: 0).
   - **Meander area** (Properties "Meander area" along x across, "Area
     bounds" x / y min..max; control `routes` tune.box: along, across, 4
     corners, bounds): the rectangle the meander's copper takes, along the

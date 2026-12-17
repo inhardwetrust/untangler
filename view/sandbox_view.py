@@ -790,7 +790,7 @@ class SandboxView(QGraphicsView):
                 d, _ = _seg_dist(pos.x(), pos.y(), *pts[s], *pts[s + 1])
                 tuned = self.shapes.get((l.key, s))
                 if tuned and tuned.meander:             # a meander: picked anywhere in its band
-                    d -= max(0.0, tuned.params[0] / 2 * m)
+                    d -= max(0.0, tuned.params[0] / 2 * (1 + abs(tuned.params[5]) / 100) * m)
                 if layers[s]:                           # a wide track: picked anywhere on it
                     d -= max(0.0, self.seg_width(l.net, widths[s]) * m / 2 - PICK_PX)
                 d -= 0.5 if l.net in self.selected else 0       # ties go to a selected net

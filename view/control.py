@@ -30,6 +30,7 @@ from PySide6.QtNetwork import QHostAddress, QTcpServer
 
 from app_settings import settings_path
 from model.session import VIA_PARAMS, tune_error, tune_norm
+from model.tuning import params, single_entry
 
 MAX_LINE = 1 << 20
 APP = "untangler"
@@ -230,8 +231,8 @@ def _line_info(window, l):
         total, straight = total + real, straight + L
         tune = None
         if sh:
-            a_, s_, c_, off = (tuple(sh.params or ()) + (0, 0, 0, 0))[:4]
-            tune = {"kind": sh.kind, "amplitude": a_, "spacing": s_, "corner": c_, "suppressed": bool(off),
+            a_, s_, c_, off, _, bi = (tuple(sh.params or ()) + (0,) * 6)[:6]
+            tune = {"kind": sh.kind, "amplitude": a_, "spacing": s_, "corner": c_, "bias": bi, "suppressed": bool(off),
                     "added": _r(sh.added), "status": sh.status,
                     "box": {"along": sh.box["along"], "across": sh.box["across"],
                             "corners": [list(p) for p in sh.box["corners"]], "bounds": sh.box["bounds"]}
@@ -385,7 +386,8 @@ def select(window, nets=None, objects=None):
 
 def set_route(window, a, b, points, layers=None, widths=None, vias=None, tunes=None):
     """A line's whole route, listed from pad a: points [[x, y], ...] between the pads; per segment
-    (len(points) + 1) layers, width classes ("" = the net's), tunes (null or [amplitude, spacing, corner]);
+    (len(points) + 1) layers, width classes ("" = the net's), tunes (null or [amplitude, spacing, corner
+    (, off (, bias %))]);
     per point incl. the pads (len(points) + 2) via classes. Left out: kept while the count fits."""
     _busy(window)
     key = "|".join(sorted((a, b)))
@@ -410,7 +412,8 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=
     """Set properties of objects ([kind, key, index]) in one undo step. Segments: layer ("" none), width
     (a width class, "" = the net's), tune (false: none; true: its own, the Project's default; "pair":
     the two given segments, one of each net of a diff pair, share a pair meander; [amplitude, spacing,
-    corner %]: the parameters, of its own meander or of its pair's link), tune_off (true: suppressed,
+    corner % (, bias %)]: the parameters, of its own meander or of its pair's link; bias: the wave's
+    middle off the segment, % of A/2, + to the first leg's side; left out: kept), tune_off (true: suppressed,
     drawn straight; false: shown), pair_mode (true: the pair's ends aligned, they move together, no
     meander drawn; false: left). Points: via (a via class, "" Default), x / y (not the pads).
     tune true / false / "pair", tune_off and pair_mode are steps of their own. In pair mode a point
@@ -434,11 +437,14 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=
     if pair_mode is not None:
         window.edit_tunes(segs, "tune_treat", "on" if pair_mode else "")
     table = None
+    bias = None
     if isinstance(tune, list):
         t = tuple(float(c) for c in tune)
-        if tune_error(t):
-            raise CommandError(tune_error(t))
-        tune = tune_norm(t)
+        bias = t[3] if len(t) > 3 else None
+        err = tune_error(t[:3] + ((0.0, bias) if bias is not None else ()))
+        if err:
+            raise CommandError(err)
+        tune = tune_norm(t[:3])
         table = dict(s.pair_tunes)
     work = {}
     for kind, key, i in _objs(window, objects):
@@ -451,11 +457,12 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=
                 w[3][i] = width
             if table is not None:
                 cur = w[5][i]
-                if isinstance(cur, str):            # a pair's half: the link's parameters (suppressed kept)
-                    rest = tuple(table.get(cur) or (0, 0, 0, 0.0, 0.0))[3:5]
-                    table[cur] = tune[:3] + rest
+                old = params(cur, table) or (0.0,) * 6     # suppressed / pair mode kept; bias unless given
+                p = tune[:3] + old[3:5] + ((bias,) if bias is not None else old[5:6])
+                if isinstance(cur, str):            # a pair's half: the link's parameters
+                    table[cur] = p
                 else:
-                    w[5][i] = tune[:3] + ((cur[3] if cur and len(cur) > 3 else 0.0),)
+                    w[5][i] = tune_norm(single_entry(p))
         elif kind == "pt" and 0 <= i <= len(l.mid) + 1:
             if via is not None:
                 w[4][i] = via
