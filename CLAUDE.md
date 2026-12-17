@@ -55,7 +55,8 @@ draft lines, dumb swaps, and pushing the result back to KiCad.
   `checks/check_via_classes.py` (via classes: Default in Project, Defines, a point's via, real size),
   `checks/check_pairs.py` (diff pairs: tab, coupling zigzags, partner highlight),
   `checks/check_tunes.py` (length tuning: meander model, a segment's meander, length delta),
-  `checks/check_control.py` (the control channel: reads in numbers, edits, undo, busy)
+  `checks/check_control.py` (the control channel: reads in numbers, edits, undo, busy),
+  `checks/check_pair_tunes.py` (pair meanders: link, centre line, broken, suppress, re-pair)
   (offscreen; with --keep it saves two screenshots).
 - `model/` plain data, no Qt, no kipy: `board.py`, `connections.py`
   (MST lines, crossings), `session.py`.
@@ -101,9 +102,13 @@ directly while the window runs.
   - `select nets= objects=` (show the user what is meant),
   - `set_route a= b= points= [layers= widths= vias= tunes=]` (a line's
     whole route from pad a),
-  - `edit objects= [layer= width= via= tune= x= y=]` (several properties,
-    one undo step; tune: `[amplitude, spacing, corner %]`, true = the
-    Project's default, null = none),
+  - `edit objects= [layer= width= via= tune= tune_off= x= y=]` (several
+    properties, one undo step; tune: `[amplitude, spacing, corner %]` (on
+    a pair's half: the link's), true = its own with the Project's default,
+    false = none, "pair" = the two given segments (P and N of one diff
+    pair) share a pair meander; tune_off: true = suppressed (straight,
+    kept)); `routes` shows a segment's tune kind, status, link, partner,
+    skew,
   - `net_width_class nets= name=`, `add_nets names=`, `pref name= value=`,
     `undo`, `redo`.
 - After an edit: read the numbers back (`routes` / `net`), then a

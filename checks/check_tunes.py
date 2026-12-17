@@ -38,12 +38,12 @@ def check(cond, text):
 
 
 # ---- model ----
-for L in (2.0, 3.05, 10.0):
+for L in (2.0, 3.05, 10.0, 0.0):
     pts = meander_points(0, 0, L, 0, 1.0, 0.4)
     check(abs(polyline_length(pts) - L - meander_added(L, 1.0, 0.4)) < 1e-9 and pts[0] == (0, 0) and pts[-1] == (L, 0),
           f"L {L}: polyline = L + n x A (n {meander_steps(L, 0.4)})")
 check(max(abs(p[1]) for p in meander_points(0, 0, 5, 0, 1.0, 0.4)) == 0.5, "amplitude: +-A/2 around the axis")
-check(meander_points(0, 0, 0.7, 0, 1.0, 0.4) == [(0, 0), (0.7, 0)] and meander_added(0.7, 1.0, 0.4) == 0, "too short: straight")
+check(meander_points(0, 0, 0.7, 0, 1.0, 0.4) == [(0, 0), (0.7, 0)] and meander_added(0.7, 1.0, 0.4, 0.0) == 0, "too short: straight")
 p = meander_points(0, 0, 0, 5, 1.0, 0.4)
 check(max(abs(q[0]) for q in p) == 0.5, "any direction: across the segment")
 
@@ -70,7 +70,7 @@ check(P.widgets["tune"].currentText() == "(none)" and P.widgets["length"].text()
       f"segment: no meander {P.widgets['length'].text()}")
 c = P.widgets["tune"]; i = c.findData("on"); c.setCurrentIndex(i); c.activated.emit(i); app.processEvents()
 n = meander_steps(10, 0.5)
-check(line().seg_tunes() == [None, (0.8, 0.5, 0.0), None], f"meander on with the defaults {line().seg_tunes()}")
+check(line().seg_tunes() == [None, (0.8, 0.5, 0.0, 0.0), None], f"meander on with the defaults {line().seg_tunes()}")
 check(P.widgets["length"].text() == f"{10 + n * 0.8:.3f}  (+{n * 0.8:.3f} mm)", f"Length + delta: {P.widgets['length'].text()}")
 # several segments: the sum and what the meanders add
 segs = line().segments()
@@ -86,9 +86,9 @@ check(len(paths) >= 2 and paths[0].path().elementCount() == len(meander_points(1
       f"drawn as the meander polyline (track + line: {len(paths)})")
 # edit amplitude / spacing
 P.widgets["tune_amp"].setValue(1.2); app.processEvents()
-check(line().seg_tunes()[1] == (1.2, 0.5, 0.0), f"amplitude edited: {line().seg_tunes()[1]}")
+check(line().seg_tunes()[1] == (1.2, 0.5, 0.0, 0.0), f"amplitude edited: {line().seg_tunes()[1]}")
 P.widgets["tune_spacing"].setValue(0.4); app.processEvents()
-check(line().seg_tunes()[1] == (1.2, 0.4, 0.0), "spacing edited")
+check(line().seg_tunes()[1] == (1.2, 0.4, 0.0, 0.0), "spacing edited")
 check(P.widgets["tune_spacing"].minimum() == 0.01 and P.widgets["tune_corner"].maximum() == 100,
       "the boxes stop at their range (spacing >= 0.01, corner <= 100)")
 check(w.session.tune_default == (0.8, 0.5, 0.0), "the defaults stay")
@@ -100,17 +100,17 @@ check(line().seg_tunes()[1][0] == 1.2, "arrow down")
 # rounded corners: shorter than square, smooth; back to square
 P.widgets["tune_corner"].setValue(100); app.processEvents()
 t = line().seg_tunes()[1]
-add = meander_added(10, *t)
-check(t == (1.2, 0.4, 100.0) and 0 < add < meander_steps(10, 0.4) * 1.2, f"corner 100 %: {t}, adds {add:.3f}")
+add = meander_added(10, *t[:3])
+check(t == (1.2, 0.4, 100.0, 0.0) and 0 < add < meander_steps(10, 0.4) * 1.2, f"corner 100 %: {t}, adds {add:.3f}")
 check(P.widgets["length"].text() == f"{10 + add:.3f}  (+{add:.3f} mm)", f"its delta: {P.widgets['length'].text()}")
-pts = meander_points(0, 0, 10, 0, *t)
+pts = meander_points(0, 0, 10, 0, *t[:3])
 check(len(pts) > 4 * meander_steps(10, 0.4) and abs(polyline_length(pts) - 10 - add) < 1e-9, "drawn with arcs")
 P.widgets["tune_corner"].setValue(150); app.processEvents()
 check(line().seg_tunes()[1][2] == 100.0, "corner over 100 %: the box stops at 100")
 P.widgets["tune_corner"].setValue(0); app.processEvents()
 # an old two-value meander reads as square
 s0 = Session(path="x"); s0.set_path("A", "B", [(1, 2)], [], [], [], [None, (1.0, 0.4)])
-check(s0.paths["A|B"][5] == [None, (1.0, 0.4, 0.0)], "an old [a, s] meander: corner 0")
+check(s0.paths["A|B"][5] == [None, (1.0, 0.4, 0.0, 0.0)], "an old [a, s] meander: corner 0")
 # picked anywhere in its band
 v.fit(); v.centerOn(200, 70); v.scale(6, 6); app.processEvents()
 v.set_selection([], []); app.processEvents()
@@ -120,9 +120,9 @@ check(hit is not None and v.lines[hit[0]].net == "/DDR3_DQ8" and hit[1] == 1, "p
 # through a new point (both halves keep it), undo; a segment move keeps it on the moved one
 v.set_selection(["/DDR3_DQ8"], []); app.processEvents()
 QTest.mouseDClick(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(QPointF(200, 70))); app.processEvents()
-check(line().seg_tunes() == [None, (1.2, 0.4, 0.0), (1.2, 0.4, 0.0), None], f"a new point: both halves {line().seg_tunes()}")
+check(line().seg_tunes() == [None, (1.2, 0.4, 0.0, 0.0), (1.2, 0.4, 0.0, 0.0), None], f"a new point: both halves {line().seg_tunes()}")
 w.undo(); app.processEvents()
-check(line().seg_tunes() == [None, (1.2, 0.4, 0.0), None], "undo")
+check(line().seg_tunes() == [None, (1.2, 0.4, 0.0, 0.0), None], "undo")
 
 # right-click menu: remove, add
 m = w.segment_menu(key, 1)
@@ -132,14 +132,14 @@ rm.trigger(); app.processEvents()
 check(line().seg_tunes() == [None, None, None], "removed from the menu")
 m = w.segment_menu(key, 1)
 next(a for a in m.actions() if a.text().startswith("Add meander")).trigger(); app.processEvents()
-check(line().seg_tunes()[1] == (0.8, 0.5, 0.0), "added from the menu (defaults)")
+check(line().seg_tunes()[1] == (0.8, 0.5, 0.0, 0.0), "added from the menu (defaults)")
 
 # kept; Clear layers keeps, Clear net drops
 check("tunes = [[], [0.8, 0.5, 0.0], []]" in open(w.session.path, encoding="utf8").read(), "kept in [[paths]]")
 s = Session.load(w.session.path)
-check(s.tune_default == (0.8, 0.5, 0.0) and list(s.paths.values())[0][5] == [None, (0.8, 0.5, 0.0), None], "read back")
+check(s.tune_default == (0.8, 0.5, 0.0) and list(s.paths.values())[0][5] == [None, (0.8, 0.5, 0.0, 0.0), None], "read back")
 w.clear_net_layers("/DDR3_DQ8"); app.processEvents()
-check(line().seg_tunes()[1] == (0.8, 0.5, 0.0), "Clear layers keeps the meander")
+check(line().seg_tunes()[1] == (0.8, 0.5, 0.0, 0.0), "Clear layers keeps the meander")
 w.clear_net("/DDR3_DQ8"); app.processEvents()
 check(not any(line().seg_tunes()), "Clear net drops it")
 

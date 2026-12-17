@@ -41,7 +41,8 @@ class Line:
     mid: list = field(default_factory=list)      # [(x, y), ...] from a to b
     layers: list = field(default_factory=list)   # per segment, from a: a layer name or "" (none)
     widths: list = field(default_factory=list)   # per segment, from a: a width class or "" (the net's)
-    tunes: list = field(default_factory=list)    # per segment, from a: None or (amplitude, spacing) mm: a meander
+    tunes: list = field(default_factory=list)    # per segment, from a: None, (amplitude, spacing, corner, off) or a
+                                                 # pair meander's link id ("PM1"); see model/tuning.py
     vias: list = field(default_factory=list)     # per point of points(): a via class or "" (Default); kept
                                                  # whether or not the point is a via now
     a_layers: tuple = ()     # the copper layers of pad a / pad b
@@ -69,7 +70,7 @@ class Line:
     def seg_tunes(self):
         """One entry per segment: None or (amplitude, spacing)."""
         n = len(self.mid) + 1
-        out = [tuple(x) if x else None for x in self.tunes[:n]]
+        out = [(x if isinstance(x, str) else tuple(x)) if x else None for x in self.tunes[:n]]
         return out + [None] * (n - len(out))
 
     def pt_vias(self):
@@ -182,9 +183,10 @@ def join_values(values, n_mid, i):
 
 
 def tunes_split(values, n_mid, s):
-    """Tunes after insert_point(s): both halves keep segment s's meander."""
+    """Tunes after insert_point(s): both halves keep segment s's meander; a pair meander's link stays on
+    the first half only (exactly two segments carry a link)."""
     v = list(values) + [None] * (n_mid + 1 - len(values))
-    return v[:s] + [v[s]] + v[s:]
+    return v[:s] + [v[s]] + [None if isinstance(v[s], str) else v[s]] + v[s + 1:]
 
 
 def tunes_join(values, n_mid, i):

@@ -29,7 +29,6 @@ from PySide6.QtCore import QObject
 from PySide6.QtNetwork import QHostAddress, QTcpServer
 
 from app_settings import settings_path
-from model.meander import meander_added
 from model.session import VIA_PARAMS, tune_error, tune_norm
 
 MAX_LINE = 1 << 20
@@ -224,17 +223,22 @@ def _r(v):
 def _line_info(window, l):
     """A line in full: its points (kind, via class and size) and segments (layer, width, meander, length)."""
     v, pts, kinds = window.view, l.points(), l.point_kinds()
-    layers, widths, tunes, vias = l.seg_layers(), l.seg_widths(), l.seg_tunes(), l.pt_vias()
+    layers, widths, vias = l.seg_layers(), l.seg_widths(), l.pt_vias()
     segs, total, straight = [], 0.0, 0.0
-    for s, (x0, y0, x1, y1) in enumerate(l.segments()):
-        L = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
-        t = tunes[s]
-        add = meander_added(L, *t) if t else 0.0
-        total, straight = total + L + add, straight + L
+    for s in range(len(layers)):
+        L, real, sh = window.seg_length(l, s)
+        total, straight = total + real, straight + L
+        tune = None
+        if sh:
+            a_, s_, c_, off = sh.params or (0, 0, 0, 0)
+            tune = {"kind": sh.kind, "amplitude": a_, "spacing": s_, "corner": c_, "suppressed": bool(off),
+                    "added": _r(sh.added), "status": sh.status}
+            if sh.kind == "pair":
+                tune.update({"link": sh.link, "partner": list(sh.partner) if sh.partner else None,
+                             "skew": _r(sh.skew)})
         segs.append({"index": s, "layer": layers[s], "width_class": widths[s],
-                     "width_mm": _r(v.seg_width(l.net, widths[s])), "length": _r(L + add), "straight": _r(L),
-                     "tune": None if not t else {"amplitude": t[0], "spacing": t[1],
-                                                 "corner": tune_norm(t)[2], "added": _r(add)}})
+                     "width_mm": _r(v.seg_width(l.net, widths[s])), "length": _r(real), "straight": _r(L),
+                     "tune": tune})
     points = []
     for i, ((x, y), kind) in enumerate(zip(pts, kinds)):
         p = {"index": i, "xy": [_r(x), _r(y)], "kind": kind, "via_class": vias[i] if i < len(vias) else ""}
@@ -398,10 +402,13 @@ def set_route(window, a, b, points, layers=None, widths=None, vias=None, tunes=N
     return _line_info(window, _line(window, key))
 
 
-def edit(window, objects, layer=None, width=None, via=None, tune=None, x=None, y=None):
+def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=None, x=None, y=None):
     """Set properties of objects ([kind, key, index]) in one undo step. Segments: layer ("" none), width
-    (a width class, "" = the net's), tune (null / false: none, true: the Project's default, or
-    [amplitude, spacing, corner %]). Points: via (a via class, "" Default), x / y (not the pads)."""
+    (a width class, "" = the net's), tune (false: none; true: its own, the Project's default; "pair":
+    the two given segments, one of each net of a diff pair, share a pair meander; [amplitude, spacing,
+    corner %]: the parameters, of its own meander or of its pair's link), tune_off (true: suppressed,
+    drawn straight; false: shown). Points: via (a via class, "" Default), x / y (not the pads).
+    tune true / false / "pair" and tune_off are steps of their own."""
     _busy(window)
     s = window.session
     if width is not None and width not in s.width_class_names() and width != "":
@@ -410,11 +417,21 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, x=None, y
         raise CommandError(f"no via class {via!r}: {s.via_class_names()}")
     if layer is not None and layer not in set(state(window)["copper_layers"]) | {""}:
         raise CommandError(f"unknown layer {layer!r}")
+    segs = [(_line(window, k), i) for kind, k, i in _objs(window, objects) if kind == "seg"]
+    if tune is True or tune is False or tune in ("on", "", "pair"):
+        if tune == "pair" and not window._pairable([("seg", l, i) for l, i in segs]):
+            raise CommandError("a pair meander takes two segments, one of each net of a diff pair")
+        window.edit_tunes(segs, "tune", "on" if tune is True else "" if tune is False else tune)
+        tune = None
+    if tune_off is not None:
+        window.edit_tunes(segs, "tune_off", "off" if tune_off else "")
+    table = None
     if isinstance(tune, list):
         t = tuple(float(c) for c in tune)
         if tune_error(t):
             raise CommandError(tune_error(t))
         tune = tune_norm(t)
+        table = dict(s.pair_tunes)
     work = {}
     for kind, key, i in _objs(window, objects):
         l = _line(window, key)
@@ -424,8 +441,13 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, x=None, y
                 w[2][i] = layer
             if width is not None:
                 w[3][i] = width
-            if tune is not None:
-                w[5][i] = (s.tune_default if tune is True else tune) if tune else None
+            if table is not None:
+                cur = w[5][i]
+                if isinstance(cur, str):            # a pair's half: the link's parameters (suppressed kept)
+                    off = (table.get(cur) or (0, 0, 0, 0.0))[3]
+                    table[cur] = tune[:3] + (off,)
+                else:
+                    w[5][i] = tune[:3] + ((cur[3] if cur and len(cur) > 3 else 0.0),)
         elif kind == "pt" and 0 <= i <= len(l.mid) + 1:
             if via is not None:
                 w[4][i] = via
@@ -434,9 +456,11 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, x=None, y
                 w[1][i - 1] = (float(x) if x is not None else px, float(y) if y is not None else py)
         else:
             raise CommandError(f"no {kind} {i} on {key}")
-    edits = [(l.a, l.b, mid, lay, wid, vs, tn) for l, mid, lay, wid, vs, tn in work.values()]
-    if edits:
-        window.change_paths(edits)
+    edits = [(l.a, l.b, mid, lay, wid, vs, tn) for l, mid, lay, wid, vs, tn in work.values()
+             if mid != list(l.mid) or lay != l.seg_layers() or wid != l.seg_widths() or vs != l.pt_vias()
+             or tn != l.seg_tunes()]
+    if edits or (table is not None and table != s.pair_tunes):
+        window.change_paths(edits, pair_tunes=table)
     return [_line_info(window, _line(window, k)) for k in work]
 
 

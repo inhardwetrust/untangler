@@ -54,7 +54,7 @@ from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsLineItem, QGraphic
                                QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView)
 
 from model.board import union_box
-from model.meander import meander_points
+from model.tuning import resolve
 from model.pairs import coupled_runs, zigzag
 from model.connections import (insert_point, join_values, point_inserted, point_removed, points_after_segment_move,
                                remove_point, split_values, tunes_after_segment_move, tunes_join, tunes_split)
@@ -190,6 +190,8 @@ class SandboxView(QGraphicsView):
         self.class_width = None         # f(width class) -> mm: a segment's own class
         self.via_params = None          # f(via class) -> (diameter, drill, clearance) mm; "" = Default
         self.diff_pairs = []            # [(net p, net n, gap mm)]: both nets chosen
+        self.pair_tunes = {}            # pair meander links (the session's)
+        self.shapes = {}                # (line key, segment) -> tuning.Shape: the meanders as drawn
         self.dp_tolerance = 0.05        # mm: coupled while centers <= gap + (w1 + w2) / 2 + this
         self.pair_items = []            # the zigzags drawn
         self.shown_layers = None        # layers whose outlines are drawn (Work layers, eye open); None = all
@@ -426,6 +428,7 @@ class SandboxView(QGraphicsView):
         self.line_items = []
         self.lines = list(lines)
         self.index = {l.key: k for k, l in enumerate(self.lines)}
+        self.recompute_shapes()
         self.pair_glow = self._partners(self.selected)
         self.objects = {o for o in self.objects if self._valid(o)}
         for k, l in enumerate(self.lines):
@@ -499,14 +502,19 @@ class SandboxView(QGraphicsView):
         out = []
         layers = l.seg_layers()
         widths = l.seg_widths()
-        tunes = l.seg_tunes()
         for s, (x0, y0, x1, y1) in enumerate(l.segments()):
             lay = layers[s]
             if not self.layer_shown(lay):               # its layer's eye closed: not drawn, not picked
                 continue
             zs = z + self.layer_rank(lay)
-            shape = (lambda: QGraphicsLineItem(x0, y0, x1, y1)) if not tunes[s] else \
-                (lambda pts=meander_points(x0, y0, x1, y1, *tunes[s]): _polyline_item(pts))
+            tuned = self.shapes.get((l.key, s))         # a meander (single or a pair's half), see model/tuning.py
+            shape = (lambda pts=tuned.pts: _polyline_item(pts)) if tuned and tuned.meander else \
+                (lambda: QGraphicsLineItem(x0, y0, x1, y1))
+            if tuned and tuned.status.startswith("broken"):     # kept but not built: a red dashed mark
+                bm = QGraphicsLineItem(x0, y0, x1, y1)
+                pn = self._pen((255, 60, 60), 230, 2, True); pn.setStyle(Qt.DashLine)
+                bm.setPen(pn); bm.setZValue(Z_HIGHLIGHT - 0.1); bm.setData(0, "tune broken")
+                out.append(bm)
             if lay:                                     # the track: real width in mm, the layer's color, under the line
                 o = shape()
                 o.setPen(self._pen(self.layer_colors.get(lay, (160, 160, 160)), TRACK_ALPHA,
@@ -597,10 +605,20 @@ class SandboxView(QGraphicsView):
         """Point i of line l is drawn when a segment next to it is."""
         return any(self.layer_shown(layers[s]) for s in (i - 1, i) if 0 <= s < len(layers))
 
+    def recompute_shapes(self):
+        """The meanders' shapes (single and pairs) of the lines as they are now."""
+        self.shapes = resolve(self.lines, self.pair_tunes, self.diff_pairs, self.dp_tolerance, self.seg_width)
+
     def _redraw_line(self, k):
-        for it in self.line_items[k].items:
-            self.scene().removeItem(it)
-        self.line_items[k] = self._line_items(k)
+        """Redraw line k (during an edit); a pair meander's other half follows."""
+        key = self.lines[k].key
+        before = {sh.partner[0] for (lk, _), sh in self.shapes.items() if lk == key and sh.partner}
+        self.recompute_shapes()
+        after = {sh.partner[0] for (lk, _), sh in self.shapes.items() if lk == key and sh.partner}
+        for kk in [k] + [self.index[p] for p in sorted(before | after) if p in self.index and p != key]:
+            for it in self.line_items[kk].items:
+                self.scene().removeItem(it)
+            self.line_items[kk] = self._line_items(kk)
 
     def _handles(self):
         sc = self.scene()
@@ -764,13 +782,14 @@ class SandboxView(QGraphicsView):
         m = self.transform().m11()
         for k, l in enumerate(self.lines):
             pts = [self._px(*p) for p in l.points()]
-            layers, widths, tunes = l.seg_layers(), l.seg_widths(), l.seg_tunes()
+            layers, widths = l.seg_layers(), l.seg_widths()
             for s in range(len(pts) - 1):
                 if not self.layer_shown(layers[s]):
                     continue
                 d, _ = _seg_dist(pos.x(), pos.y(), *pts[s], *pts[s + 1])
-                if tunes[s]:                            # a meander: picked anywhere in its band
-                    d -= max(0.0, tunes[s][0] / 2 * m)
+                tuned = self.shapes.get((l.key, s))
+                if tuned and tuned.meander:             # a meander: picked anywhere in its band
+                    d -= max(0.0, tuned.params[0] / 2 * m)
                 if layers[s]:                           # a wide track: picked anywhere on it
                     d -= max(0.0, self.seg_width(l.net, widths[s]) * m / 2 - PICK_PX)
                 d -= 0.5 if l.net in self.selected else 0       # ties go to a selected net

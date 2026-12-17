@@ -147,6 +147,30 @@ Two parts, a splitter:
     meanders meeting, crossings and couplings still see the straight
     segment. Kept in session.toml: `tune_amplitude`, `tune_spacing`, `tune_corner`, and
     `tunes` per segment in `[[paths]]`.
+  - **Pair meander** (model/tuning.py): two segments, one of each net of a
+    diff pair, picked together ("Meander: pair meander (both)" or the menu
+    "Pair meander") share one meander: an explicit link ("PM1") carries
+    amplitude, spacing, corner, suppressed; each segment holds the link id.
+    Pairing a segment that is already paired undoes its old pair (the
+    other half loses it). Built on the centre line between the two starts
+    and the two ends, drawn as two lines at the pair's centre distance
+    (Diff pairs Gap + the widths), so the gap holds through the turns; a
+    corner radius below half the centre distance is raised to it (the inner
+    line's radius >= 0). Built only while both are on one layer, their ends
+    keep the zigzag rule (edges <= gap + tolerance) and spacing leaves the
+    gap between legs (spacing >= gap + centre distance + width; a new pair
+    meander starts at least that wide). Otherwise "broken": drawn straight
+    with a red dashed mark, the reason in Properties ("Meander status"),
+    kept. Properties "Pair": the other half and the skew (P minus N of the
+    tuned segments; rounded corners give a small one). A new point keeps
+    the link on the first half only. Clear net drops the links of its
+    segments (the other halves too). One shape source for all: the view
+    draws `resolve()`'s polylines, lengths everywhere use them.
+  - **Suppress** (single and pair meanders): "Suppress: yes" in Properties
+    or "Suppress meander" / "Show meander" in the menu: drawn straight, no
+    added length, the meander kept (to move the segment, then back).
+    session.toml: a suppressed single meander `[a, s, corner, 1]`; a pair's
+    halves `"PM1"` in `tunes`, the link in `[[pair_meanders]]` (`off`).
   - **Diff pairs** (tab "Diff pairs"): a table Name / Net 1 / Net 2 / Gap.
     Gap is KiCad's diff pair gap: the space between the tracks' edges (so
     the centers are gap + (w1 + w2) / 2 apart). Add ("DP1"..., nets to

@@ -51,7 +51,8 @@ def _fillet(pts, r, per_quarter=8):
         a1 = math.atan2(t1[1] - c[1], t1[0] - c[0])
         a2 = math.atan2(t2[1] - c[1], t2[0] - c[0])
         da = (a2 - a1 + math.pi) % (2 * math.pi) - math.pi
-        steps = max(2, int(math.ceil(abs(da) / (math.pi / 2) * per_quarter)))
+        turn = math.pi - 2 * half              # the turn's angle: from the geometry, not from atan2 (stable)
+        steps = max(2, int(math.ceil(turn / (math.pi / 2) * per_quarter - 1e-6)))
         out += [(c[0] + rr * math.cos(a1 + da * j / steps), c[1] + rr * math.sin(a1 + da * j / steps))
                 for j in range(steps + 1)]
     out.append(pts[-1])

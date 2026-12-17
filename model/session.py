@@ -73,8 +73,15 @@
 #   widths = ["", "fine", ""]          # per segment from a: a width class ("" = the net's); absent: all ""
 #   vias = ["", "small", "", ""]       # per point from a (the ends too): a via class ("" = Default);
 #                                      # kept even where the point is no via now; absent: all ""
-#   tunes = [[], [1.0, 0.4, 100.0], []]  # per segment from a: [] or [amplitude, spacing mm, corner %] (a
-#                                        # meander; corner: radius, % of spacing / 2; [a, s] = corner 0)
+#   tunes = [[], [1.0, 0.4, 100.0], "PM1"]  # per segment from a: [] or [amplitude, spacing mm, corner %
+#                                        # (, 1 = suppressed)] (a meander; corner: radius, % of spacing / 2;
+#                                        # [a, s] = corner 0), or a pair meander's link id
+#   [[pair_meanders]]                  # the links of pair meanders (model/tuning.py)
+#   id = "PM1"
+#   amplitude = 1.0
+#   spacing = 0.6
+#   corner = 100.0
+#   off = false                        # suppressed: drawn straight
 #
 # A missing or damaged file gives an empty session (the error is kept to be
 # shown); the program must start anyway.
@@ -146,7 +153,9 @@ DEFAULT_CLASS = "Default"          # the width class every net has unless given 
 
 
 def tune_error(t):
-    """Why (amplitude, spacing[, corner %]) is no meander, or ""."""
+    """Why (amplitude, spacing[, corner %[, off]]) is no meander, or "" (a link id: "")."""
+    if isinstance(t, str):
+        return "" if t else "an empty link id"
     a, sp = float(t[0]), float(t[1])
     if not (TRACK_WIDTH_MIN <= a <= 50 and TRACK_WIDTH_MIN <= sp <= 50):
         return f"amplitude and spacing {TRACK_WIDTH_MIN}..50 mm"
@@ -156,9 +165,23 @@ def tune_error(t):
 
 
 def tune_norm(t):
-    """(amplitude, spacing, corner %): an old two-value meander gets square corners."""
+    """A segment's tune entry, normalized: a pair meander's link id (a string) as is; else
+    (amplitude, spacing, corner %, off): an old two-value meander gets square corners, off = 0 (shown)."""
+    if isinstance(t, str):
+        return t
     t = tuple(round(float(c), 4) for c in t)
-    return t if len(t) > 2 else t + (0.0,)
+    t = t if len(t) > 2 else t + (0.0,)
+    return t if len(t) > 3 else t + (0.0,)
+
+
+def _tune_toml(t, q):
+    """A tune entry in session.toml: [] | [a, s, corner] | [a, s, corner, 1] (suppressed) | "PM1"."""
+    if not t:
+        return "[]"
+    if isinstance(t, str):
+        return q(t)
+    t = tune_norm(t)
+    return "[" + ", ".join(repr(c) for c in (t if t[3] else t[:3])) + "]"
 
 
 def via_error(p):
@@ -182,6 +205,7 @@ class Session:
     via_default: tuple = DEFAULT_VIA                     # the Default via class (Project tab)
     via_classes: dict = field(default_factory=dict)      # name -> (diameter, drill, clearance), besides Default
     diff_pairs: list = field(default_factory=list)       # [name, net p, net n, gap mm], in order
+    pair_tunes: dict = field(default_factory=dict)       # pair meander link id -> (amplitude, spacing, corner, off)
     dp_tolerance: float = DEFAULT_DP_TOLERANCE           # mm: coupled while no farther than gap + this
     tune_default: tuple = DEFAULT_TUNE                   # a new meander's (amplitude, spacing), Project tab
     net_width: dict = field(default_factory=dict)        # net -> width class name (absent: "Default")
@@ -580,6 +604,13 @@ class Session:
             return []
         return list(v[3]) if v[0] == a else list(reversed(v[3]))
 
+    def new_pair_tune_id(self):
+        used = set(self.pair_tunes) | {t for v in self.paths.values() if len(v) > 5 for t in v[5] if isinstance(t, str)}
+        k = 1
+        while f"PM{k}" in used:
+            k += 1
+        return f"PM{k}"
+
     def paths_copy(self):
         return {k: (v[0], list(v[1]), list(v[2]), list(v[3]) if len(v) > 3 else [], list(v[4]) if len(v) > 4 else [],
                     list(v[5]) if len(v) > 5 else []) for k, v in self.paths.items()}
@@ -643,12 +674,17 @@ class Session:
             s.swaps = [(str(it["a"]), str(it["b"])) for it in d.get("swaps", [])]
             s.suppressed_vias = {f"{float(it['x']):.4f},{float(it['y']):.4f}": str(it.get("net", ""))
                                  for it in d.get("suppressed_vias", [])}
+            for it in d.get("pair_meanders", []):
+                t = (float(it["amplitude"]), float(it["spacing"]), float(it.get("corner", 0.0)),
+                     1.0 if it.get("off") else 0.0)
+                if str(it["id"]) and not tune_error(t):
+                    s.pair_tunes[str(it["id"])] = t
             for it in d.get("paths", []):
                 s.set_path(str(it["a"]), str(it["b"]), [(float(x), float(y)) for x, y in it.get("points", [])],
                            [str(x) for x in it.get("layers", [])], [str(x) for x in it.get("widths", [])],
                            [str(x) for x in it.get("vias", [])],
-                           [tuple(float(v) for v in x) if isinstance(x, list) and len(x) in (2, 3) else None
-                            for x in it.get("tunes", [])])
+                           [tuple(float(v) for v in x) if isinstance(x, list) and len(x) in (2, 3, 4) else
+                            x if isinstance(x, str) and x else None for x in it.get("tunes", [])])
         except (OSError, ValueError, KeyError, TypeError) as error:     # TOMLDecodeError is a ValueError
             return cls(path=path, error=f"{path}: {error}")
         return s
@@ -678,6 +714,9 @@ class Session:
             out += ["[[via_classes]]", f"name = {q(name)}"] + [f"{k} = {vp[i]!r}" for i, k in enumerate(VIA_PARAMS)] + [""]
         for name, p, n, gap in self.diff_pairs:
             out += ["[[diff_pairs]]", f"name = {q(name)}", f"p = {q(p)}", f"n = {q(n)}", f"gap = {gap!r}", ""]
+        for pid, (a_, s_, c_, off) in self.pair_tunes.items():
+            out += ["[[pair_meanders]]", f"id = {q(pid)}", f"amplitude = {a_!r}", f"spacing = {s_!r}",
+                    f"corner = {c_!r}", f"off = {b(off)}", ""]
         for net in sorted(self.net_width):
             out += ["[[net_width_class]]", f"net = {q(net)}", f"class = {q(self.net_width[net])}", ""]
         for a, b2 in self.swaps:
@@ -693,7 +732,7 @@ class Session:
                    (["layers = [" + ", ".join(q(x) for x in lay) + "]"] if any(lay) else []) + \
                    (["widths = [" + ", ".join(q(x) for x in wid) + "]"] if any(wid) else []) + \
                    (["vias = [" + ", ".join(q(x) for x in vs) + "]"] if any(vs) else []) + \
-                   (["tunes = [" + ", ".join("[" + ", ".join(repr(c) for c in t) + "]" if t else "[]" for t in tn) + "]"]
+                   (["tunes = [" + ", ".join(_tune_toml(t, q) for t in tn) + "]"]
                     if any(tn) else []) + [""]
         return "\n".join(out)
 
