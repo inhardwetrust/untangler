@@ -202,6 +202,22 @@ Two parts, a splitter:
     same as centred, +-A by the steps' parity). Kept: a single meander
     `[a, s, corner, off, bias]` (bias 0: as before), a pair's `bias` in
     `[[pair_meanders]]` (absent: 0).
+  - **Orientation** (Properties "Orientation", single and pair meanders;
+    control `orientation="along" | "orthogonal"`, `routes` tune.orientation):
+    "along the segment" (as before) or "orthogonal": along the horizontal
+    or the vertical, whichever the segment runs more along (|dx| >= |dy|:
+    horizontal), in its direction. The leads lie on that axis at the two
+    ends' heights, the legs square to it; the band is centred between the
+    ends' heights (Bias moves it); the first and the last leg take the
+    height difference, so the phase it ends in does not matter (a first /
+    last leg too short for its corners: that step lies on the lead). Does
+    not fit ("does not fit: the ends X mm apart across > amplitude A", or
+    too short along the axis) while the ends are farther apart across than
+    the amplitude: drawn straight, kept. A pair's is built on its centre
+    line (short joints from the real ends to its offset lines); its area
+    then lies on the axes. Kept: a single meander
+    `[a, s, corner, off, bias, 1]`, a pair's `orientation = "orthogonal"`
+    in `[[pair_meanders]]` (absent: along).
   - **Meander area** (Properties "Meander area" along x across, "Area
     bounds" x / y min..max; control `routes` tune.box: along, across, 4
     corners, bounds): the rectangle the meander's copper takes, along the

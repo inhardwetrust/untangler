@@ -433,8 +433,8 @@ class MainWindow(QMainWindow):
         its segment widths / point vias while its number of points stays, else they go."""
         self.undo_stack.append(self._snap())
         self.redo_stack.clear()
-        if pair_tunes is not None:
-            self.session.pair_tunes = dict(pair_tunes)
+        if pair_tunes is not None:                  # each link with all its values (as read from the file)
+            self.session.pair_tunes = {k: link_norm(v) for k, v in pair_tunes.items()}
         for e in edits:
             a, b, points, layers = e[:4]
             widths = e[4] if len(e) > 4 else None
@@ -688,6 +688,8 @@ class MainWindow(QMainWindow):
                           fmt="{:.0f}", step=10, lo=0.0, hi=100.0, decimals=0),
                     Field("tune_bias", "Bias, %", "float", [p[5] for p in ps],
                           fmt="{:.0f}", step=10, lo=-100.0, hi=100.0, decimals=0),
+                    Field("tune_orient", "Orientation", "choice", ["orthogonal" if p[6] else "" for p in ps],
+                          [("", "along the segment"), ("orthogonal", "orthogonal (horizontal / vertical)")]),
                     Field("tune_off", "Suppress", "choice", ["off" if p[3] else "" for p in ps],
                           [("", "no (meander shown)"), ("off", "yes (straight, kept)")])]
         shapes = [self.shapes.get((l.key, i)) for _, l, i in objs]
@@ -974,7 +976,8 @@ class MainWindow(QMainWindow):
         together; a segment's old pair is undone, their own meanders go) / "" (unpaired, the pair's meander
         goes); tune "" (none) / "on" (its own, the Project's default; a paired segment: the pair's, on
         both) / "pair" (paired + the pair's meander on, at once); tune_amp / tune_spacing / tune_corner /
-        tune_bias (a pair's goes to its link); tune_off "off" / "" (suppressed or not)."""
+        tune_bias (a pair's goes to its link); tune_off "off" / "" (suppressed or not); tune_orient
+        "orthogonal" / "" (along the horizontal / vertical, or along the segment)."""
         table = dict(self.session.pair_tunes)
         work = {}                                   # line key -> [line, tunes]
         get = lambda l: work.setdefault(l.key, [l, l.seg_tunes()])[1]
@@ -1035,7 +1038,7 @@ class MainWindow(QMainWindow):
                 if not has_meander(p):
                     continue
                 k = TUNE_KEYS.index(name)
-                p[k] = (1.0 if value else 0.0) if name == "tune_off" else float(value)
+                p[k] = (1.0 if value else 0.0) if name in ("tune_off", "tune_orient") else float(value)
                 if tune_error(p):
                     continue
                 if isinstance(t, str):

@@ -74,7 +74,7 @@
 #   vias = ["", "small", "", ""]       # per point from a (the ends too): a via class ("" = Default);
 #                                      # kept even where the point is no via now; absent: all ""
 #   tunes = [[], [1.0, 0.4, 100.0], "PM1"]  # per segment from a: [] or [amplitude, spacing mm, corner %
-#                                        # (, 1 = suppressed (, bias %))] (a meander; corner: radius, % of
+#                                        # (, 1 = suppressed (, bias % (, 1 = orthogonal)))] (a meander; corner: radius, % of
 #                                        # spacing / 2; [a, s] = corner 0; bias: the wave's middle off the
 #                                        # segment, % of A/2), or a pair meander's link id
 #   [[pair_meanders]]                  # the links of pairs (model/tuning.py), with their meander
@@ -85,6 +85,7 @@
 #   off = false                        # suppressed: drawn straight
 #   meander = true                     # false: paired, no meander (absent: true; an old `treat` is ignored)
 #   bias = 0.0                         # the wave's middle off the centre line, % of A/2 (absent: 0)
+#   orientation = "orthogonal"         # along the horizontal / vertical (absent: "along", the segment)
 #
 # A missing or damaged file gives an empty session (the error is kept to be
 # shown); the program must start anyway.
@@ -172,19 +173,22 @@ def tune_error(t):
 
 def tune_norm(t):
     """A segment's tune entry, normalized: a pair meander's link id (a string) as is; else
-    (amplitude, spacing, corner %, off[, bias %]): an old two-value meander gets square corners, off = 0
-    (shown); bias only when not 0."""
+    (amplitude, spacing, corner %, off[, bias %[, orthogonal]]): an old two-value meander gets square
+    corners, off = 0 (shown); bias / orthogonal only when not 0."""
     if isinstance(t, str):
         return t
     t = tuple(round(float(c), 4) for c in t)
     t = t if len(t) > 2 else t + (0.0,)
     t = t if len(t) > 3 else t + (0.0,)
-    return t[:5] if len(t) > 4 and t[4] else t[:4]
+    t = t[:6]
+    while len(t) > 4 and not t[-1]:
+        t = t[:-1]
+    return t
 
 
 def _tune_toml(t, q):
     """A tune entry in session.toml: [] | [a, s, corner] | [a, s, corner, 1] (suppressed) |
-    [a, s, corner, off, bias] | "PM1"."""
+    [a, s, corner, off, bias] | [a, s, corner, off, bias, 1] (orthogonal) | "PM1"."""
     if not t:
         return "[]"
     if isinstance(t, str):
@@ -214,7 +218,8 @@ class Session:
     via_default: tuple = DEFAULT_VIA                     # the Default via class (Project tab)
     via_classes: dict = field(default_factory=dict)      # name -> (diameter, drill, clearance), besides Default
     diff_pairs: list = field(default_factory=list)       # [name, net p, net n, gap mm], in order
-    pair_tunes: dict = field(default_factory=dict)       # pair link id -> (amplitude, spacing, corner, off, meander, bias)
+    pair_tunes: dict = field(default_factory=dict)       # pair link id -> (amplitude, spacing, corner, off, meander,
+                                                         # bias, orthogonal)
     dp_tolerance: float = DEFAULT_DP_TOLERANCE           # mm: coupled while no farther than gap + this
     tune_default: tuple = DEFAULT_TUNE                   # a new meander's (amplitude, spacing), Project tab
     net_width: dict = field(default_factory=dict)        # net -> width class name (absent: "Default")
@@ -686,14 +691,14 @@ class Session:
             for it in d.get("pair_meanders", []):
                 t = (float(it["amplitude"]), float(it["spacing"]), float(it.get("corner", 0.0)),
                      1.0 if it.get("off") else 0.0, 1.0 if it.get("meander", True) else 0.0,
-                     float(it.get("bias", 0.0)))
+                     float(it.get("bias", 0.0)), 1.0 if it.get("orientation") == "orthogonal" else 0.0)
                 if str(it["id"]) and not tune_error(t):
                     s.pair_tunes[str(it["id"])] = t
             for it in d.get("paths", []):
                 s.set_path(str(it["a"]), str(it["b"]), [(float(x), float(y)) for x, y in it.get("points", [])],
                            [str(x) for x in it.get("layers", [])], [str(x) for x in it.get("widths", [])],
                            [str(x) for x in it.get("vias", [])],
-                           [tuple(float(v) for v in x) if isinstance(x, list) and len(x) in (2, 3, 4, 5) else
+                           [tuple(float(v) for v in x) if isinstance(x, list) and 2 <= len(x) <= 6 else
                             x if isinstance(x, str) and x else None for x in it.get("tunes", [])])
         except (OSError, ValueError, KeyError, TypeError) as error:     # TOMLDecodeError is a ValueError
             return cls(path=path, error=f"{path}: {error}")
@@ -725,10 +730,10 @@ class Session:
         for name, p, n, gap in self.diff_pairs:
             out += ["[[diff_pairs]]", f"name = {q(name)}", f"p = {q(p)}", f"n = {q(n)}", f"gap = {gap!r}", ""]
         for pid, t in self.pair_tunes.items():
-            a_, s_, c_, off, me, bi = (tuple(t) + (0.0, 0.0, 0.0))[:6]
+            a_, s_, c_, off, me, bi, orth = (tuple(t) + (0.0,) * 4)[:7]
             out += ["[[pair_meanders]]", f"id = {q(pid)}", f"amplitude = {a_!r}", f"spacing = {s_!r}",
                     f"corner = {c_!r}", f"off = {b(off)}", f"meander = {b(me)}"] + \
-                   ([f"bias = {float(bi)!r}"] if bi else []) + [""]
+                   ([f"bias = {float(bi)!r}"] if bi else []) + (['orientation = "orthogonal"'] if orth else []) + [""]
         for net in sorted(self.net_width):
             out += ["[[net_width_class]]", f"net = {q(net)}", f"class = {q(self.net_width[net])}", ""]
         for a, b2 in self.swaps:

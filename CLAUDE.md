@@ -59,7 +59,8 @@ draft lines, dumb swaps, and pushing the result back to KiCad.
   `checks/check_pair_tunes.py` (pairs and their meander: link, centre line, broken, suppress, re-pair, unpair),
   `checks/check_pair_mode.py` (pairs: alignment, mitred chains, pads, twin drags (real mouse), old pairs kept),
   `checks/check_tune_box.py` (the meander's area against the drawn copper),
-  `checks/check_tune_bias.py` (bias: one-sided / uneven meanders, single and pair)
+  `checks/check_tune_bias.py` (bias: one-sided / uneven meanders, single and pair),
+  `checks/check_tune_orient.py` (orientation along / orthogonal, single and pair)
   (offscreen; with --keep it saves two screenshots).
 - `model/` plain data, no Qt, no kipy: `board.py`, `connections.py`
   (MST lines, crossings), `session.py`.
@@ -105,7 +106,7 @@ directly while the window runs.
   - `select nets= objects=` (show the user what is meant),
   - `set_route a= b= points= [layers= widths= vias= tunes=]` (a line's
     whole route from pad a),
-  - `edit objects= [layer= width= via= tune= tune_off= paired= x= y=]` (several
+  - `edit objects= [layer= width= via= tune= tune_off= paired= orientation= x= y=]` (several
     properties, one undo step; tune: `[amplitude, spacing, corner %
     (, bias %)]` (on a pair's half: the link's; bias: the wave's middle
     off the segment, % of A/2, + to the first leg's side, +-100 one-sided;
@@ -115,9 +116,12 @@ directly while the window runs.
     meander at once; paired: true = the two given segments (P and N of one
     diff pair) become a pair, aligned (their own meanders go), false =
     unpaired (its meander goes; `pair_mode` is the old name); tune_off:
-    true = suppressed (straight, kept); a point moved through `edit` does
+    true = suppressed (straight, kept); orientation: "along" (the
+    segment) / "orthogonal" (the horizontal or the vertical, the larger of
+    |dx|, |dy|; does not fit while the ends are farther apart across than
+    the amplitude); a point moved through `edit` does
     not take its twin: move both lines with `set_route`); `routes` shows a
-    segment's tune kind, meander, status, link, partner, skew, paired,
+    segment's tune kind, meander, orientation, status, link, partner, skew, paired,
     bias, box (the meander's copper area: along,
     across, corners, bounds; clearance not included: check neighbours
     against bounds + clearance before turning a meander on),

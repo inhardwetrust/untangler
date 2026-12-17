@@ -231,8 +231,9 @@ def _line_info(window, l):
         total, straight = total + real, straight + L
         tune = None
         if sh:
-            a_, s_, c_, off, me, bi = (tuple(sh.params or ()) + (0,) * 6)[:6]
-            tune = {"kind": sh.kind, "meander": bool(me), "amplitude": a_, "spacing": s_, "corner": c_, "bias": bi, "suppressed": bool(off),
+            a_, s_, c_, off, me, bi, orth = (tuple(sh.params or ()) + (0,) * 7)[:7]
+            tune = {"kind": sh.kind, "meander": bool(me), "orientation": "orthogonal" if orth else "along",
+                    "amplitude": a_, "spacing": s_, "corner": c_, "bias": bi, "suppressed": bool(off),
                     "added": _r(sh.added), "status": sh.status,
                     "box": {"along": sh.box["along"], "across": sh.box["across"],
                             "corners": [list(p) for p in sh.box["corners"]], "bounds": sh.box["bounds"]}
@@ -408,7 +409,7 @@ def set_route(window, a, b, points, layers=None, widths=None, vias=None, tunes=N
 
 
 def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=None, paired=None,
-         x=None, y=None, pair_mode=None):
+         x=None, y=None, pair_mode=None, orientation=None):
     """Set properties of objects ([kind, key, index]) in one undo step. Segments: layer ("" none), width
     (a width class, "" = the net's), paired (true: the two given segments, one of each net of a diff
     pair, become a pair: aligned, they move together in the view, their own meanders go; false:
@@ -416,7 +417,9 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=
     meander, the Project's default (a paired segment: the pair's, on both); "pair": paired + the pair's
     meander at once; [amplitude, spacing, corner % (, bias %)]: the parameters, of its own meander or of
     its pair's link (a meander turned on); bias: the wave's middle off the segment, % of A/2, + to the
-    first leg's side; left out: kept), tune_off (true: suppressed, drawn straight; false: shown).
+    first leg's side; left out: kept), tune_off (true: suppressed, drawn straight; false: shown),
+    orientation ("along": along the segment; "orthogonal": along the horizontal or the vertical, the
+    larger of |dx|, |dy|; does not fit while the ends are farther apart across than the amplitude).
     Points: via (a via class, "" Default), x / y (not the pads). paired, tune true / false / "pair" and
     tune_off are steps of their own. A point of a pair moved here does not take its twin along: use
     set_route for both lines."""
@@ -443,6 +446,11 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=
         tune = None
     if tune_off is not None:
         window.edit_tunes(segs, "tune_off", "off" if tune_off else "")
+    if orientation is not None:
+        if orientation not in ("along", "orthogonal"):
+            raise CommandError(f"orientation: along or orthogonal, not {orientation!r}")
+        window.edit_tunes([(_line(window, l.key), i) for l, i in segs], "tune_orient",
+                          "orthogonal" if orientation == "orthogonal" else "")
     table = None
     bias = None
     if isinstance(tune, list):
@@ -465,7 +473,7 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=
             if table is not None:
                 cur = w[5][i]
                 old = params(cur, table) or (0.0,) * 6     # suppressed kept; bias unless given; meander on
-                p = tune[:3] + (old[3], 1.0) + ((bias,) if bias is not None else old[5:6])
+                p = tune[:3] + (old[3], 1.0) + ((bias,) if bias is not None else old[5:6]) + old[6:7]
                 if isinstance(cur, str):            # a pair's half: the link's parameters
                     table[cur] = p
                 else:
