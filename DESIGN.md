@@ -198,6 +198,11 @@ Two parts, a splitter:
     suppressed). No points can be added to or removed from these segments
     in the mode (leave it first). A pair with an end on a pad cannot enter
     it (pads do not move). Kept as the link's `treat` in session.toml.
+    Two segments of a diff pair with no meander (one of each net) offer
+    "Treat as pair" at once (Properties, menu, control `pair_mode`): a
+    pair link is made for them with its meander suppressed, then the
+    mode, one undo step; left, they stay paired with no meander drawn
+    ("Suppress: no" shows one).
   - **Suppress** (single and pair meanders): "Suppress: yes" in Properties
     or "Suppress meander" / "Show meander" in the menu: drawn straight, no
     added length, the meander kept (to move the segment, then back).
