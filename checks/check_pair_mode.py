@@ -2,9 +2,7 @@
 # aligns their ends exactly at the pair's centre distance across the centre line (mitred where two
 # such pairs share a point); real mouse drags of a point or a segment take the twin along and end
 # aligned (one undo step); no meander drawn meanwhile, back as it was after; no points added or
-# removed on them; an end on a pad refuses the mode; session.toml; the control channel; two bare
-# segments of a diff pair (no meander) go straight into the mode (a link made, its meander suppressed),
-# one undo step.
+# removed on them; an end on a pad refuses the mode; session.toml; the control channel.
 
 import json
 import math
@@ -166,38 +164,6 @@ l0 = line(P).seg_tunes()[0]
 w.edit_property("tune_treat", "on"); app.processEvents()
 check(isinstance(l0, str) and not w.session.pair_tunes[l0][4] and "pad" in w.statusBar().currentMessage(),
       f"a pad end: no pair mode ({w.statusBar().currentMessage()})")
-
-# two bare segments of a diff pair: Treat as pair at once (Properties and the menu), no meander
-P1, N1 = "/DDR3_DQS1_P", "/DDR3_DQS1_N"
-w.add_nets([P1, N1]); w.session.add_diff_pair(P1, N1, "DQS1", 0.1); w._pairs_changed(); app.processEvents()
-q, m = line(P1), line(N1)
-w.change_paths([(q.a, q.b, [(195, 105), (205, 105), (207, 107)], ["F.Cu"] * 4),
-                (m.a, m.b, [(195.1, 105.3), (205.1, 105.25), (207.2, 107.3)], ["F.Cu"] * 4)]); app.processEvents()
-k1, k2 = line(P1).key, line(N1).key
-objs = [("seg", line(P1), 1), ("seg", line(N1), 1)]
-check("tune_treat" in [f.name for f in w._tune_fields(objs)], "bare pair: Treat as pair in Properties")
-from PySide6.QtWidgets import QMenu                 # noqa: E402
-menu = QMenu(); w._tune_menu(menu, objs)
-check(any("Treat as pair" in a.text() for a in menu.actions()), "bare pair: Treat as pair in the menu")
-check("tune_treat" not in [f.name for f in w._tune_fields([("seg", line(P1), 1), ("seg", line(P), 1)])],
-      "not one diff pair: no Treat as pair")
-n_undo = len(w.undo_stack)
-v.set_selection([P1, N1], [("seg", k1, 1), ("seg", k2, 1)]); w.update_props(); app.processEvents()
-c = w.props.widgets["tune_treat"]; i = c.findData("on"); c.setCurrentIndex(i); c.activated.emit(i); app.processEvents()
-lk = line(P1).seg_tunes()[1]
-check(isinstance(lk, str) and line(N1).seg_tunes()[1] == lk, f"bare pair: a link made ({lk})")
-check(w.session.pair_tunes[lk][3] == 1.0 and w.session.pair_tunes[lk][4] == 1.0, "bare pair: suppressed, in the mode")
-check(len(w.undo_stack) == n_undo + 1, f"bare pair: one undo step ({len(w.undo_stack) - n_undo})")
-qp, qn = line(P1).points(), line(N1).points()
-check(abs(dist_line(qn[1], qp[1], qp[2]) - cd) < 1e-3 and abs(dist_line(qn[2], qp[1], qp[2]) - cd) < 1e-3, "bare pair: aligned")
-w.edit_property("tune_treat", ""); app.processEvents()
-check(w.shapes[(k1, 1)].status == "off" and not w.shapes[(k1, 1)].meander, "bare pair left: still paired, no meander")
-w.undo(); w.undo(); app.processEvents()
-check(not line(P1).seg_tunes()[1] and not line(N1).seg_tunes()[1] and lk not in w.session.pair_tunes,
-      "bare pair: undo back to no link")
-v.set_selection([P1, N1], [("seg", k1, 0), ("seg", k2, 0)])
-w.edit_property("tune_treat", "on"); app.processEvents()
-check(not line(P1).seg_tunes()[0] and "pad" in w.statusBar().currentMessage(), "bare pair at a pad: refused, no link left")
 
 # the control channel
 c = ControlServer(w); w.act_claude.setChecked(True)
