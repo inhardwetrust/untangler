@@ -347,6 +347,8 @@ class SandboxView(QGraphicsView):
             t = QGraphicsSimpleTextItem(text)
             t.setFont(_TEXT_FONT); t.setBrush(color); t.setZValue(Z_PAD_TEXT)
             br = t.boundingRect()
+            if br.isEmpty():
+                continue
             sc = min(h * frac / br.height(), w * 0.86 / br.width())
             t.setScale(sc)
             y = cy - br.height() * sc / 2 if kind == "number" else box.center().y() + h * 0.08

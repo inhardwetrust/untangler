@@ -4,6 +4,7 @@
 # camera, selected net), close, open again: the same. A second project keeps
 # its own state; switching projects saves the one left.
 
+import dataclasses
 import json
 import os
 import shutil
@@ -64,6 +65,14 @@ texts = {t.text() for t in near}
 check(v_.pad_texts and far < len(v_.pad_texts) // 4 and "B8" in texts and "DDR3_DQ14" in texts,
       f"pad text: {far} shown far, near B8 and DDR3_DQ14 among {len(near)}")
 check(not any(t.text().startswith("unconnected-") for t, *_ in v_.pad_texts), "no text for unconnected pads")
+# a pad with no number (a connector's mounting pad): no text, no crash (its empty text has no size)
+n0 = len(v_.pad_texts)
+try:
+    v_._pad_text(dataclasses.replace(b8, number="", net=""), (200, 60, 60))
+    ok = len(v_.pad_texts) == n0
+except ZeroDivisionError:
+    ok = False
+check(ok, "a pad with no number: no text, no crash")
 w.act_pad_text.setChecked(False); app.processEvents()
 check(not any(t.isVisible() for t, *_ in v_.pad_texts), "Pad text off: all hidden")
 # left column sections: fold / open; the room goes to the others and comes back
