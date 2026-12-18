@@ -20,7 +20,7 @@ os.environ.pop("UNTANGLER_CONTROL", None)
 from PySide6.QtWidgets import QApplication          # noqa: E402
 
 from model.meander import meander_added             # noqa: E402
-from view.control import ControlServer, control_path   # noqa: E402
+from view.control import ControlServer, control_path, ding_path   # noqa: E402
 from view.main_window import MainWindow             # noqa: E402
 
 SRC = board_stem()
@@ -104,6 +104,22 @@ r = ask("move_nets", nets=["/DDR3_DQ8", "/DDR3_DQ10"], folder="Byte 1")
 check(r["ok"] and r["result"]["Byte 1"] == ["/DDR3_DQ8", "/DDR3_DQ10"] and r["result"][""] == ["/DDR3_DQ9"]
       and w.session.folder_names() == ["Byte 1"], f"move_nets: folder made, nets in {r.get('result')}")
 check(w.netpick.keys("Byte 1") == ["/DDR3_DQ8", "/DDR3_DQ10"], "the Nets panel shows the folder")
+r = ask("fold", folders=["Byte 1", "Others"])
+check(r["ok"] and set(r["result"]) == {"Byte 1", "Others"} and not w.netpick.folders["Byte 1"].isExpanded()
+      and set(ask("status")["result"]["folded"]["nets"]) == {"Byte 1", "Others"}, f"fold: folded, in status {r.get('result')}")
+w.act_claude.setChecked(False)
+r = ask("fold", folders="Byte 1", folded=False)
+check(r["ok"] and r["result"] == ["Others"] and w.netpick.folders["Byte 1"].isExpanded(), "unfold (allowed with edits off)")
+w.act_claude.setChecked(True)
+check(ask("fold", panel="layers", folders=["Work layers"])["result"] == ["Work layers"], "fold in the Layers panel")
+check(not ask("fold", folders=["nope"])["ok"] and not ask("fold", panel="x", folders=[])["ok"], "unknown folder / panel refused")
+w.save_ui()
+ui = json.load(open(os.path.join(tmp, "untangler", "ui.json"), encoding="utf-8"))
+check("others" in ui["folded"]["nets"] and "sandbox" in ui["folded"]["layers"], "folding saved in ui.json")
+r = ask("beep", text="done")
+check(r["ok"] and w.statusBar().currentMessage() == "Claude: done" and os.path.getsize(ding_path()) > 10000,
+      "beep: a status line, the sound written")
+check(ask("beep")["ok"], "beep again")
 r = ask("move_nets", nets=["/DDR3_DQ10"], folder="")
 check(r["ok"] and r["result"]["Byte 1"] == ["/DDR3_DQ8"] and "/DDR3_DQ10" in r["result"][""], "move_nets back to the Sandbox")
 r = ask("move_nets", nets=["/NO_SUCH_NET"], folder="Byte 1")

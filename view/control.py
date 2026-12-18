@@ -13,8 +13,9 @@
 # Reading needs nothing: status, state (settings, classes, pairs), routes
 # (every line point by point, segment by segment, in numbers), selection
 # (what the user picked: "here"), net, pads, copper (KiCad's in a box),
-# crossings, screenshot. `pull`, `fit`, `zoom` and `note` change only what
-# the window shows.
+# crossings, screenshot. `pull`, `fit`, `zoom`, `note`, `fold` (folders of
+# the Nets / Import scope / Layers panels) and `beep` (a soft ding: Claude is
+# done) change only what the window shows.
 # Edits (select, set_route, edit, net_width_class, add_nets, pref, undo,
 # redo) only while the toolbar's "Claude edits" is on; each is one undo step
 # (Ctrl+Z takes it back), saved to session.toml like the user's own, shown
@@ -22,10 +23,13 @@
 
 import hmac
 import json
+import math
 import os
 import secrets
+import struct
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, QUrl
+from PySide6.QtMultimedia import QSoundEffect
 from PySide6.QtNetwork import QHostAddress, QTcpServer
 
 from app_settings import settings_path
@@ -146,6 +150,7 @@ def status(window):
         "nets": [{"name": i.ref, "visible": i.visible, "folder": i.folder} for i in s.nets],
         "layers": [{"name": l.ref, "visible": l.visible, "virtual": l.virtual, "color": l.color} for l in s.layers],
         "net_folders": [{"name": f.ref, "visible": f.visible} for f in s.net_folders],
+        "folded": {p: _folded_names(window, p) for p in PANELS},
         "selected": sorted(window.view.selected),
         "objects": [list(o) for o in sorted(window.view.objects)],
         "swaps": [list(x) for x in window.session.swaps],
@@ -589,6 +594,82 @@ def _folders(window):
         {"": [n.ref for n in s.nets if not n.folder]}
 
 
+PANELS = ("nets", "scope", "layers")
+
+
+def _picker(window, panel):
+    if panel not in PANELS:
+        raise CommandError(f"no panel {panel!r}: one of {', '.join(PANELS)}")
+    return {"nets": window.netpick, "scope": window.scope, "layers": window.layerpick}[panel]
+
+
+def _fold_key(picker, name):
+    roots = {picker.roots[0]: "sandbox", picker.roots[1]: "others"}
+    if name in roots:
+        return roots[name]
+    if name not in picker.folders:
+        raise CommandError(f"no folder {name!r}; there are: {', '.join(list(picker.roots) + list(picker.folders))}")
+    return "folder:" + name
+
+
+def _folded_names(window, panel):
+    p = _picker(window, panel)
+    names = {"sandbox": p.roots[0], "others": p.roots[1]}
+    return [names.get(k, k[len("folder:"):]) for k in p.folded()]
+
+
+def fold(window, folders, panel="nets", folded=True):
+    """Fold (folded=true) or unfold (false) folders of a panel: nets (default), scope or layers;
+    folders: subfolder names or the two roots' titles ("Sandbox", "Others"; Layers: "Work layers").
+    Saved with the window's look (ui.json); returns the panel's folded folders."""
+    p = _picker(window, panel)
+    keys = {_fold_key(p, n) for n in ([folders] if isinstance(folders, str) else folders)}
+    now = set(p.folded())
+    p.set_folded(sorted(now | keys if folded else now - keys))
+    return _folded_names(window, panel)
+
+
+def ding_path():
+    return os.path.join(os.path.dirname(settings_path()), "ding.wav")
+
+
+def _ding_wav():
+    """A soft short bell (two decaying partials, quiet), written once beside the app settings."""
+    rate, n = 22050, int(22050 * 0.45)
+    frames = bytearray()
+    for i in range(n):
+        x = i / rate
+        env = min(1.0, x / 0.004) * math.exp(-x * 9.0)
+        v = 0.22 * env * (math.sin(2 * math.pi * 1318.5 * x) + 0.35 * math.sin(2 * math.pi * 2637.0 * x))
+        frames += struct.pack("<h", int(max(-1.0, min(1.0, v)) * 32767))
+    head = b"RIFF" + struct.pack("<I", 36 + len(frames)) + b"WAVEfmt " + \
+        struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16) + b"data" + struct.pack("<I", len(frames))
+    return head + bytes(frames)
+
+
+def beep(window, text=""):
+    """A soft ding in the window (Claude has finished); text: a status bar line too."""
+    ding = getattr(window, "_ding", None)
+    if ding is None:
+        path = ding_path()
+        try:
+            if not os.path.isfile(path):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as f:
+                    f.write(_ding_wav())
+        except OSError as error:
+            raise CommandError(f"no sound: {error}")
+        ding = window._ding = QSoundEffect(window)
+        ding.statusChanged.connect(lambda: ding.status() == QSoundEffect.Ready and ding.play())   # the first one
+        ding.setVolume(0.5)
+        ding.setSource(QUrl.fromLocalFile(path))
+    elif ding.status() == QSoundEffect.Ready:
+        ding.play()
+    if text:
+        window.statusBar().showMessage(f"Claude: {text}")
+    return True
+
+
 def pref(window, name, value):
     """A Project setting: track_width, via_diameter / via_drill / via_clearance, dp_tolerance,
     tune_amplitude / tune_spacing / tune_corner."""
@@ -633,6 +714,8 @@ COMMANDS = {
     "pads": (pads, False),
     "copper": (copper, False),
     "note": (note, False),
+    "fold": (fold, False),
+    "beep": (beep, False),
     "select": (select, True),
     "set_route": (set_route, True),
     "branch": (branch, True),

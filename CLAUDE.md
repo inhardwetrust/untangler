@@ -101,7 +101,12 @@ directly while the window runs.
     class, pair), `pads [ref=|net=|box]`, `copper x0= y0= x1= y1=` (KiCad's
     tracks and vias there), `crossings [net=]`, `status`;
   - `screenshot path=` (the user's window as it is), `zoom`, `fit`,
-    `note text=` (a status bar line for the user).
+    `note text=` (a status bar line for the user),
+    `fold folders= [panel=nets|scope|layers folded=false]` (fold / unfold
+    a panel's folders: subfolder names or the roots' titles, "Sandbox",
+    "Others", "Work layers"; `status` gives `folded`; saved in ui.json),
+    `beep [text=]` (a soft ding, and a status line: call it once when a
+    whole operation is done, so the user hears it is finished).
 - Edit (only while the toolbar's "Claude edits" is on; the user decides;
   refused while the user drags: wait, retry):
   - `select nets= objects=` (show the user what is meant),
@@ -137,7 +142,8 @@ directly while the window runs.
     `delete_net_folder name=` (its nets stay); folders are no undo step,
     `undo`, `redo`.
 - After an edit: read the numbers back (`routes` / `net`), then a
-  `screenshot` to look; tell the user what changed (they can Ctrl+Z it).
+  `screenshot` to look; tell the user what changed (they can Ctrl+Z it);
+  the last request of the whole operation: `beep`.
 - Several requests: a Python script is easier than many ui.py calls:
   `sys.path.insert(0, "tools"); from ui import request`, then
   `request("routes", {"key": key})["result"]` and so on (answers are

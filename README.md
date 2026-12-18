@@ -180,6 +180,8 @@ be stored twice, and editing one line would split them into a loop.
 - **The channel:** the window listens on 127.0.0.1 (a random port and token in
   `%APPDATA%\untangler\control.json`). An assistant such as Claude Code can:
   - read it: routes, lengths, copper, pads, screenshots;
+  - fold and unfold folders in the panels, and ring a soft **ding** when it
+    has finished a task;
   - edit it while the toolbar's **Claude edits** is on: set a route, a layer, a
     meander, branch lines, sort nets into the Nets folders.
 - **Safety:** every edit of the routes is one undo step (folders, as in the

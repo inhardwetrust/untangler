@@ -504,5 +504,8 @@ are none), saved to session.toml, shown in
 the status bar ("Claude: edit objects=..."). A request while the user drags
 a point or a segment is refused ("busy"), to be retried. The commands and
 their arguments: view/control.py (`ui.py describe`); how to use them:
-CLAUDE.md "Working together in the live window".
+CLAUDE.md "Working together in the live window". View-only commands need
+no "Claude edits": `fold` (the panels' folders, saved with the look in
+ui.json) and `beep`, a soft generated ding (ding.wav beside the settings,
+played with QSoundEffect) that tells the user an operation is finished.
 
