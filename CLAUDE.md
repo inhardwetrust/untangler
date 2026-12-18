@@ -125,6 +125,11 @@ directly while the window runs.
     bias, box (the meander's copper area: along,
     across, corners, bounds; clearance not included: check neighbours
     against bounds + clearance before turning a meander on),
+  - `branch line= trunk= x= y=` (line, a key, becomes a branch of trunk
+    at J, a trunk point; they share a pad), `unbranch line=`,
+    `branch_overlaps` (all lines that run from a pad over another line's
+    points); `routes` gives a line's `branch` (trunk, j, at, shared_pad,
+    along: the segments that are the trunk's) and a trunk's `junctions`;
   - `net_width_class nets= name=`, `add_nets names=`, `pref name= value=`,
     `undo`, `redo`.
 - After an edit: read the numbers back (`routes` / `net`), then a
@@ -146,7 +151,11 @@ directly while the window runs.
     half, so a paired line can take a new point count (unknown links and a
     count other than the segments' are refused);
   - `edit x= y=` gives every picked point the same value: to move a
-    segment (both ends, a via with them) use `set_route`.
+    segment (both ends, a via with them) use `set_route`;
+  - a branch line (`routes` branch): only its points after J count, the
+    part before J is the trunk's whatever is sent; to move the shared run
+    or J itself, `set_route` the trunk (J follows: same point count keeps
+    J's index).
 - Recipes (one undo step each):
   - move a segment by dx: `routes key=`, add dx to points i and i + 1 of
     segment i (not a pad: ends 0 and last stay), `set_route` with the

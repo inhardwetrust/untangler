@@ -35,7 +35,7 @@ from kicad.pcbfile import load_pcb
 from model.connections import connection_lines, crossing_pairs, crossing_table
 from model.tuning import TUNE_KEYS, align, has_meander, link_norm, members, params, resolve, single_entry
 from model.session import DEFAULT_CLASS, TRACK_WIDTH_MIN, VIA_PARAMS, SandboxItem, Session, tune_error, tune_norm
-from model.swaps import apply_swaps, final_nets, rekey_paths
+from model.swaps import apply_swaps, final_nets, rekey_branches, rekey_paths
 from view.sandbox_view import LINE_DEFAULT, SandboxView
 from model.board import natural_key
 from view.layers_panel import LayersPanel
@@ -75,6 +75,56 @@ def project_files(path):
 BOARD_LAYER_COLORS = {"F.Cu": (200, 52, 52), "In1.Cu": (127, 200, 127), "In2.Cu": (206, 125, 44),
                       "In3.Cu": (79, 203, 203), "In4.Cu": (219, 98, 139), "B.Cu": (77, 127, 196)}
 
+
+
+def mark_branches(lines, ses):
+    """Lines' `branch` / `junctions` (model/connections.py) from the session's branches."""
+    by = {l.key: l for l in lines}
+    for l in lines:
+        l.branch, l.junctions = (), []
+    for key, (trunk, at) in ses.branches.items():
+        l, t = by.get(key), by.get(trunk)
+        if l is None:
+            continue
+        pts = l.points()
+        j = next((i for i in range(1, len(pts) - 1) if abs(pts[i][0] - at[0]) < 1e-4 and abs(pts[i][1] - at[1]) < 1e-4),
+                 None)
+        if j is None:
+            continue
+        l.branch = (trunk, j, "a" if l.a == ses.branch_pad(key) else "b")
+        if t is not None:
+            tp = t.points()
+            i = next((i for i in range(1, len(tp) - 1)
+                      if abs(tp[i][0] - at[0]) < 1e-4 and abs(tp[i][1] - at[1]) < 1e-4), None)
+            if i is not None:
+                t.junctions.append((i, key))
+
+
+def overlap_branches(lines, ses):
+    """[(branch key, trunk key, J)]: pairs of lines of a net that share a pad and run from it over the
+    same points (at least one): J the last shared point; the longer line is the trunk."""
+    out, taken = [], set(ses.branches)
+    from model.connections import line_length
+    for i, l1 in enumerate(lines):
+        for l2 in lines[i + 1:]:
+            if l1.net != l2.net or l1.key in taken or l2.key in taken:
+                continue
+            pad = set(l1.key.split("|")) & set(l2.key.split("|"))
+            if len(pad) != 1:
+                continue
+            pad = pad.pop()
+            p1 = l1.points() if l1.a == pad else l1.points()[::-1]
+            p2 = l2.points() if l2.a == pad else l2.points()[::-1]
+            n = 0
+            while n + 1 < min(len(p1), len(p2)) - 1 and abs(p1[n + 1][0] - p2[n + 1][0]) < 1e-4 and \
+                    abs(p1[n + 1][1] - p2[n + 1][1]) < 1e-4:
+                n += 1
+            if n < 1:
+                continue
+            trunk, tail = (l1, l2) if line_length(l1) >= line_length(l2) else (l2, l1)
+            out.append((tail.key, trunk.key, tuple(p1[n])))
+            taken.add(tail.key)
+    return out
 
 class MainWindow(QMainWindow):
     def __init__(self, project=None, use_live=True):
@@ -183,6 +233,10 @@ class MainWindow(QMainWindow):
         e = self.menuBar().addMenu("&Edit")
         self.act_undo = e.addAction("&Undo", self.undo, QKeySequence.Undo)
         self.act_redo = e.addAction("&Redo", self.redo, QKeySequence.Redo)
+        e.addSeparator()
+        e.addAction("Branch overlapping lines (J)", self.branch_overlaps).setToolTip(
+            "every line that runs from a pad back along another line of its net becomes that line's branch:\n"
+            "the shared part is the trunk's only (J: where they part)")
         self._undo_state()
 
         tb = QToolBar("main"); tb.setMovable(False)
@@ -433,6 +487,7 @@ class MainWindow(QMainWindow):
         its segment widths / point vias while its number of points stays, else they go."""
         self.undo_stack.append(self._snap())
         self.redo_stack.clear()
+        had = dict(self.session.branches)
         if pair_tunes is not None:                  # each link with all its values (as read from the file)
             self.session.pair_tunes = {k: link_norm(v) for k, v in pair_tunes.items()}
         for e in edits:
@@ -450,7 +505,10 @@ class MainWindow(QMainWindow):
                 old = self.session.path_vias(a, b)
                 vias = old if len(old) == len(points) + 2 else []
             self.session.set_path(a, b, points, layers, widths, vias, tunes)
+        lost = sorted(set(had) - set(self.session.branches))
         self._paths_changed()
+        if lost:
+            self.statusBar().showMessage(f"branch dropped (its J left the trunk): {', '.join(lost)}")
 
     # ---- properties ----
     def _layer_color(self, name):
@@ -616,6 +674,9 @@ class MainWindow(QMainWindow):
         cur = l.seg_layers()[s]
         head = menu.addAction(f"{l.net}  segment {s + 1}/{len(l.mid) + 1}")
         head.setEnabled(False)
+        if l.branch:
+            menu.addAction(f"branch of {l.branch[0]}: unbranch", lambda: self.unbranch(l.key)).setToolTip(
+                "the line keeps its route as it is, and is edited on its own again (its part along the trunk too)")
         menu.addSection("Layer")                    # the layers right here: one click
         for value, text in self.layer_choices([cur]):
             a = menu.addAction(text)
@@ -657,7 +718,67 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, value=value: self.edit_property("via", value))
         menu.addSeparator()
         menu.addAction("Edit via classes...", lambda: self.top_tabs.setCurrentWidget(self.defines))
+        if len(objs) == 1 and 0 < objs[0][1] <= len(objs[0][0].mid):
+            self._branch_menu(menu, *objs[0])
         return menu
+
+    # ---- branches (J): see model/session.py ----
+    def _branch_menu(self, menu, l, j):
+        """On a point of line l: the branches leaving it there, the lines that may branch off here."""
+        js = [k for i, k in l.junctions if i == j]
+        others = [x for x in self.lines if x.net == l.net and x.key != l.key and set(x.key.split("|")) &
+                  set(l.key.split("|")) and x.key not in js]
+        if not js and not others:
+            return
+        menu.addSection("Branch (J)")
+        for k in js:
+            menu.addAction(f"J of {k}: unbranch", lambda k=k: self.unbranch(k)).setToolTip(
+                "the branch line keeps its route as it is, and is edited on its own again")
+        at = l.points()[j]
+        for x in others:
+            pad = (set(x.key.split("|")) & set(l.key.split("|"))).pop()
+            far = x.b if x.a == pad else x.a
+            menu.addAction(f"Branch {far} from here (J)", lambda x=x, at=at: self.do_branch(x.key, l.key, at))\
+                .setToolTip(f"{x.key} leaves this line here: its part from {pad} to here is this line's")
+
+    def do_branch(self, key, trunk, at):
+        """Line `key` a branch of `trunk` at J = at (one undo step)."""
+        snap = self._snap()
+        err = self.session.branch(key, trunk, at)
+        if err:
+            self.statusBar().showMessage(f"no branch: {err}")
+            return err
+        self.undo_stack.append(snap)
+        self.redo_stack.clear()
+        self._paths_changed()
+        self.statusBar().showMessage(f"{key} branches off {trunk} at J ({at[0]:.3f}, {at[1]:.3f})")
+        return ""
+
+    def unbranch(self, key):
+        if key not in self.session.branches:
+            return
+        self.undo_stack.append(self._snap())
+        self.redo_stack.clear()
+        self.session.unbranch(key)
+        self._paths_changed()
+        self.statusBar().showMessage(f"{key}: a plain line again")
+
+    def branch_overlaps(self):
+        """Every line that runs from a pad along another line of its net (the same points, at least one)
+        becomes a branch of it, J where they part; the longer of the two is the trunk. One undo step.
+        Returns [(branch, trunk, J)]."""
+        found = overlap_branches(self.lines, self.session)
+        if not found:
+            self.statusBar().showMessage("no overlapping lines to branch")
+            return []
+        snap = self._snap()
+        done = [(k, t, at) for k, t, at in found if not self.session.branch(k, t, at)]
+        if done:
+            self.undo_stack.append(snap)
+            self.redo_stack.clear()
+            self._paths_changed()
+        self.statusBar().showMessage(f"{len(done)} branch{'es' if len(done) != 1 else ''} made")
+        return done
 
     def _pairable(self, objs):
         """The two picked segments can carry one pair meander: one of each net of a diff pair."""
@@ -1101,12 +1222,14 @@ class MainWindow(QMainWindow):
         self._undo_state()
 
     def _snap(self):
-        return self.session.paths_copy(), list(self.session.swaps), dict(self.session.pair_tunes)
+        return self.session.paths_copy(), list(self.session.swaps), dict(self.session.pair_tunes), \
+            self.session.branches_copy()
 
     def _restore(self, snap):
-        paths, swaps, pt = snap
+        paths, swaps, pt, br = snap
         swaps_changed = swaps != self.session.swaps
         self.session.paths, self.session.swaps, self.session.pair_tunes = paths, list(swaps), dict(pt)
+        self.session.branches = dict(br)
         if swaps_changed:
             self._swaps_changed()
         else:
@@ -1279,6 +1402,7 @@ class MainWindow(QMainWindow):
         self.redo_stack.clear()
         for p, q in reversed(swaps):
             self.session.paths = rekey_paths(self.session.paths, p, q)
+            self.session.branches = rekey_branches(self.session.branches, p, q)
         self.session.swaps = []
         self.view.set_selection(self.view.selected, [])
         self._swaps_changed()
@@ -1299,6 +1423,7 @@ class MainWindow(QMainWindow):
         pair = [(k, "|".join(sorted(swap.get(e, e) for e in key.split("|"))), i) for k, key, i in v._pair]
         self.session.swaps.append((p, q))
         self.session.paths = rekey_paths(self.session.paths, p, q)
+        self.session.branches = rekey_branches(self.session.branches, p, q)
         if reset:
             for l in self.lines:                        # the old lines of the two nets ...
                 if l.net in nets:
@@ -1371,6 +1496,7 @@ class MainWindow(QMainWindow):
         ses = self.session
         all_lines = connection_lines(self.board, self._refs(), set(ses.visible_nets()), ses.paths) \
             if self.board else []
+        mark_branches(all_lines, ses)
         hidden = set(ses.hidden_classes)
         self.lines = [l for l in all_lines if l.netclass not in hidden]
         self.pairs = crossing_pairs(self.lines)

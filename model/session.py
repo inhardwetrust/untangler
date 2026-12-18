@@ -77,6 +77,12 @@
 #                                        # (, 1 = suppressed (, bias % (, 1 = orthogonal)))] (a meander; corner: radius, % of
 #                                        # spacing / 2; [a, s] = corner 0; bias: the wave's middle off the
 #                                        # segment, % of A/2), or a pair meander's link id
+#   [[branches]]                       # a branch point J (see "Branches" below)
+#   line = "RN7.7|U6.T7"               # the branch line (its key) ...
+#   trunk = "U1.F4|U6.T7"              # ... leaves this line (the trunk; one pad shared) ...
+#   x = 213.011                        # ... at this point of it (J)
+#   y = 71.8341
+#
 #   [[pair_meanders]]                  # the links of pairs (model/tuning.py), with their meander
 #   id = "PM1"
 #   amplitude = 1.0
@@ -86,6 +92,18 @@
 #   meander = true                     # false: paired, no meander (absent: true; an old `treat` is ignored)
 #   bias = 0.0                         # the wave's middle off the centre line, % of A/2 (absent: 0)
 #   orientation = "orthogonal"         # along the horizontal / vertical (absent: "along", the segment)
+#
+# Branches: a line drawn pad to pad cannot leave another line in the middle
+# (a termination tail off a trunk). So the tail runs from the pad it shares
+# with the trunk back along the trunk to J, then on: that first part is the
+# trunk's copper once more. A branch keeps it so: the tail's part from the
+# shared pad to J is always the trunk's (its points, segment layers, widths,
+# point vias; no meanders: those are the trunk's), rebuilt whenever either
+# line is set. An edit of the tail changes only its own part after J (what
+# it gives before J is replaced by the trunk's); the trunk's edit moves J
+# with it (J moved: the point that took its place; J gone: the branch goes,
+# the tail keeps its route). The paths keep the tails' whole routes, so
+# whatever reads paths alone still sees the real copper.
 #
 # A missing or damaged file gives an empty session (the error is kept to be
 # shown); the program must start anyway.
@@ -154,6 +172,20 @@ DEFAULT_TUNE = (1.0, 0.4, 100.0)   # a new meander: amplitude (full height), spa
 DEFAULT_DP_GAP = 0.1               # mm, edge to edge
 DEFAULT_DP_TOLERANCE = 0.05        # mm
 DEFAULT_CLASS = "Default"          # the width class every net has unless given another; its width: track_width
+
+
+def _fit(values, n, empty):
+    """A per-segment / per-point list cut or filled to n."""
+    v = list(values or [])[:n]
+    return v + [empty] * (n - len(v))
+
+
+def _at(points, xy, tol=1e-4):
+    """The index of the point at xy in points, or None."""
+    for i, (x, y) in enumerate(points):
+        if abs(x - xy[0]) <= tol and abs(y - xy[1]) <= tol:
+            return i
+    return None
 
 
 def tune_error(t):
@@ -229,6 +261,7 @@ class Session:
     swaps: list = field(default_factory=list)            # [(pad a, pad b)], in order (see model/swaps.py)
     suppressed_vias: dict = field(default_factory=dict)  # KiCad vias switched off: "x,y" -> net (info)
     paths: dict = field(default_factory=dict)            # path_key(a, b) -> (a, [(x, y)...], [layer], [width class]) per segment
+    branches: dict = field(default_factory=dict)         # branch line key -> (trunk line key, (x, y) of J)
     path: str = ""
     error: str = ""
 
@@ -579,8 +612,10 @@ class Session:
     # ---- paths ----
     def set_path(self, a, b, points, layers=None, widths=None, vias=None, tunes=None):
         """The points of the line a -> b (listed from a), its segments' layers and width classes, its
-        points' via classes; nothing of these = a plain straight line again (nothing kept)."""
+        points' via classes; nothing of these = a plain straight line again (nothing kept). A branch line
+        (see Branches): only its part after J is taken, the part before is the trunk's."""
         key = "|".join(sorted((a, b)))
+        old = self.paths.get(key)
         n = len(points) + 1
         lay = [str(x or "") for x in (layers or [])][:n]
         lay += [""] * (n - len(lay))
@@ -592,10 +627,124 @@ class Session:
         tn = [tune_norm(t) if t and not tune_error(t) else None
               for t in (tunes or [])][:n]
         tn += [None] * (n - len(tn))
+        if key in self.branches:
+            if not points:
+                self.branches.pop(key)
+            else:
+                lists = [[tuple(p) for p in points], lay, wid, vs, tn]
+                self._sync_branch(key, lists if a == self.branch_pad(key) else [x[::-1] for x in lists])
+                return
         if points or any(lay) or any(wid) or any(vs) or any(tn):
             self.paths[key] = (a, [(round(float(x), 4), round(float(y), 4)) for x, y in points], lay, wid, vs, tn)
         else:
             self.paths.pop(key, None)
+        self._trunk_changed(key, old)
+
+    # ---- branches ----
+    def branch_pad(self, key, trunk=None):
+        """The pad a branch line shares with its trunk (or with `trunk`), or ""."""
+        trunk = trunk or self.branches.get(key, ("",))[0]
+        shared = set(key.split("|")) & set(trunk.split("|")) if trunk else set()
+        return next(iter(shared)) if len(shared) == 1 else ""
+
+    def oriented(self, key, start):
+        """[mid, layers, widths, vias, tunes] of the kept path `key`, listed from pad `start` (full lengths)."""
+        v = self.paths.get(key)
+        a, pts, lay, wid, vs, tn = (tuple(v) + ([], [], [], []))[:6] if v else (start, [], [], [], [], [])
+        n = len(pts) + 1
+        out = [[tuple(p) for p in pts], _fit(lay, n, ""), _fit(wid, n, ""), _fit(vs, n + 1, ""), _fit(tn, n, None)]
+        return out if a == start else [x[::-1] for x in out]
+
+    def junctions(self, trunk):
+        """[(branch key, (x, y))] of the branches leaving line `trunk`."""
+        return [(k, at) for k, (t, at) in self.branches.items() if t == trunk]
+
+    def branch(self, key, trunk, at):
+        """Line `key` becomes a branch of line `trunk` at J = `at` (a point of the trunk). Its part from
+        the shared pad: the trunk's to J; its own: what it had after J (J one of its points), else what
+        it had beyond the points it shared with the trunk. Returns an error text or ""."""
+        pad = self.branch_pad(key, trunk)
+        if key == trunk or not pad:
+            return "the two lines share no pad"
+        t = trunk
+        while t in self.branches:
+            t = self.branches[t][0]
+            if t == key:
+                return f"{trunk} is already a branch of {key}"
+        tm = self.oriented(trunk, pad)[0]
+        j = _at(tm, at)
+        if j is None:
+            return "J must be a point of the trunk (not a pad)"
+        cur = self.oriented(key, pad)
+        jj = _at(cur[0], tm[j])
+        if jj is None:                          # J is not one of its points: it leaves after the shared ones
+            on = {(round(x, 4), round(y, 4)) for x, y in tm[:j + 1]}
+            lead = 0
+            while lead < len(cur[0]) and (round(cur[0][lead][0], 4), round(cur[0][lead][1], 4)) in on:
+                lead += 1
+            jj = lead - 1
+        if any(cur[4][:jj + 1]):
+            return "its part along the trunk has a meander: take it away first"
+        self.branches[key] = (trunk, tuple(tm[j]))
+        self._sync_branch(key, cur, jj)
+        return ""
+
+    def unbranch(self, key):
+        """Line `key` is a plain line again (its route as it is now)."""
+        self.branches.pop(key, None)
+
+    def _sync_branch(self, key, cur=None, jj=None):
+        """The branch line's part up to J made the trunk's; its own part (after J) from cur ([mid, layers,
+        widths, vias, tunes] from the shared pad; else the kept one): after J where J is in it, else after
+        point jj (else after the point where the kept route has J). J no longer on the trunk: unbranched."""
+        trunk, at = self.branches[key]
+        pad = self.branch_pad(key)
+        tm, tl, tw, tv, tt = self.oriented(trunk, pad)
+        j = _at(tm, at)
+        if j is None or not pad:
+            self.branches.pop(key, None)
+            return
+        kept = self.oriented(key, pad)
+        cur = cur or kept
+        k = _at(cur[0], at)
+        if k is None:
+            k = jj if jj is not None else _at(kept[0], at)
+        if k is None:                           # nowhere to cut: the whole own route after J
+            k = -1
+        m, l, w, v, t = cur
+        mid = tm[:j + 1] + [tuple(p) for p in m[k + 1:]]
+        old = self.paths.get(key)
+        self.paths[key] = (pad, [(round(float(x), 4), round(float(y), 4)) for x, y in mid],
+                           tl[:j + 1] + list(l[k + 1:]), tw[:j + 1] + list(w[k + 1:]),
+                           tv[:j + 2] + list(v[k + 2:]), [None] * (j + 1) + list(t[k + 1:]))
+        self._trunk_changed(key, old)
+
+    def _trunk_changed(self, key, old):
+        """Line `key` was set (its kept path before: old): the branches leaving it follow J."""
+        for tail, at in self.junctions(key):
+            pad = self.branch_pad(tail)
+            new = self.oriented(key, pad)[0]
+            if _at(new, at) is None:
+                before = [tuple(p) for p in (old[1] if old else [])]
+                if old and old[0] != pad:
+                    before = before[::-1]
+                i = _at(before, at)
+                moved = None
+                if i is not None and len(before) == len(new):
+                    moved = new[i]
+                else:
+                    seen = {(round(x, 4), round(y, 4)) for x, y in before}
+                    fresh = [p for p in new if (round(p[0], 4), round(p[1], 4)) not in seen]
+                    if fresh:
+                        moved = min(fresh, key=lambda p: (p[0] - at[0]) ** 2 + (p[1] - at[1]) ** 2)
+                if moved is None:
+                    self.branches.pop(tail, None)
+                    continue
+                kept_k = _at(self.oriented(tail, pad)[0], at)
+                self.branches[tail] = (key, tuple(moved))
+                self._sync_branch(tail, None, kept_k)
+            else:
+                self._sync_branch(tail)
 
     def path_tunes(self, a, b):
         """The kept segment meanders of the line a -> b, listed from a ([] = none kept)."""
@@ -624,6 +773,9 @@ class Session:
         while f"PM{k}" in used:
             k += 1
         return f"PM{k}"
+
+    def branches_copy(self):
+        return dict(self.branches)
 
     def paths_copy(self):
         return {k: (v[0], list(v[1]), list(v[2]), list(v[3]) if len(v) > 3 else [], list(v[4]) if len(v) > 4 else [],
@@ -700,6 +852,10 @@ class Session:
                            [str(x) for x in it.get("vias", [])],
                            [tuple(float(v) for v in x) if isinstance(x, list) and 2 <= len(x) <= 6 else
                             x if isinstance(x, str) and x else None for x in it.get("tunes", [])])
+            for it in d.get("branches", []):
+                key, trunk = str(it["line"]), str(it["trunk"])
+                if key in s.paths and trunk in s.paths:
+                    s.branch(key, trunk, (float(it["x"]), float(it["y"])))
         except (OSError, ValueError, KeyError, TypeError) as error:     # TOMLDecodeError is a ValueError
             return cls(path=path, error=f"{path}: {error}")
         return s
@@ -741,6 +897,9 @@ class Session:
         for key in sorted(self.suppressed_vias):
             x, y = key.split(",")
             out += ["[[suppressed_vias]]", f"x = {x}", f"y = {y}", f"net = {q(self.suppressed_vias[key])}", ""]
+        for key in sorted(self.branches):
+            trunk, (x, y) = self.branches[key]
+            out += ["[[branches]]", f"line = {q(key)}", f"trunk = {q(trunk)}", f"x = {x!r}", f"y = {y!r}", ""]
         for key in sorted(self.paths):
             a, pts, lay, wid, vs, tn = (tuple(self.paths[key]) + ([], [], []))[:6]
             other = key.split("|")[1] if key.split("|")[0] == a else key.split("|")[0]

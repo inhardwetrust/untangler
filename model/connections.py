@@ -21,6 +21,12 @@
 # Crossings: two segments of lines of different nets that cross in their
 # interiors (a shared end point or a touch does not count). A polyline that
 # crosses another twice counts twice.
+#
+# Branches (model/session.py): a branch line's part from the pad it shares
+# with its trunk up to J is the trunk's copper; the window marks it
+# (`branch`: trunk key, J's index in points(), the shared end "a" / "b") and
+# neither draws, picks nor counts it (its crossings are the trunk's); the
+# trunk's points that are a J are listed in `junctions`.
 
 import math
 from dataclasses import dataclass, field
@@ -47,6 +53,8 @@ class Line:
                                                  # whether or not the point is a via now
     a_layers: tuple = ()     # the copper layers of pad a / pad b
     b_layers: tuple = ()
+    branch: tuple = ()       # a branch line: (trunk key, J's index in points(), shared end "a" / "b")
+    junctions: list = field(default_factory=list)   # a trunk: [(index in points(), branch line key)] of its J's
 
     @property
     def key(self):
@@ -95,6 +103,20 @@ class Line:
     def segments(self):
         p = self.points()
         return [(p[i][0], p[i][1], p[i + 1][0], p[i + 1][1]) for i in range(len(p) - 1)]
+
+    def derived_points(self):
+        """A branch line: the indices in points() of its part along the trunk (J included); else empty."""
+        if not self.branch:
+            return set()
+        _, j, side = self.branch
+        return set(range(1, j + 1)) if side == "a" else set(range(j, len(self.mid) + 1))
+
+    def derived_segments(self):
+        """A branch line: the segments along the trunk (from the shared pad to J); else empty."""
+        if not self.branch:
+            return set()
+        _, j, side = self.branch
+        return set(range(0, j)) if side == "a" else set(range(j, len(self.mid) + 1))
 
 
 def path_key(a, b):
@@ -239,8 +261,10 @@ def crossing_pairs(lines):
     """Line index pairs (i, j), i < j, one per crossing of their segments (different nets only)."""
     segs, owner = [], []
     for k, l in enumerate(lines):
-        for s in l.segments():
-            segs.append(s); owner.append(k)
+        skip = l.derived_segments()
+        for i, s in enumerate(l.segments()):
+            if i not in skip:
+                segs.append(s); owner.append(k)
     n = len(segs)
     if n < 2:
         return []

@@ -73,6 +73,7 @@ VIA_DEFAULT = (0.4, 0.25, 0.1)          # mm: diameter, drill, clearance when no
 CLEARANCE_RGB = (200, 200, 200)         # the clearance circle around a via point
 NET_LINE_PX = 5                         # a track narrower than this on screen: no net-colored center line
 COUPLED_RGB, COUPLED_ALPHA = (255, 255, 255), 150   # the zigzag between two coupled segments of a pair
+JUNCTION_RGB = (255, 0, 255)            # a branch point (J) on a trunk
 PICK_PX = 5                             # how close (pixels) a click must be to a line or a point
 HANDLE_PX = 4                           # half size of a point's square
 DRAG_PX = 3                             # a segment drag starts after this many pixels
@@ -503,9 +504,10 @@ class SandboxView(QGraphicsView):
         out = []
         layers = l.seg_layers()
         widths = l.seg_widths()
+        along = l.derived_segments()                    # a branch's part along its trunk: the trunk draws it
         for s, (x0, y0, x1, y1) in enumerate(l.segments()):
             lay = layers[s]
-            if not self.layer_shown(lay):               # its layer's eye closed: not drawn, not picked
+            if not self.layer_shown(lay) or s in along:  # its layer's eye closed: not drawn, not picked
                 continue
             zs = z + self.layer_rank(lay)
             tuned = self.shapes.get((l.key, s))         # a meander (single or a pair's half), see model/tuning.py
@@ -532,9 +534,20 @@ class SandboxView(QGraphicsView):
                 h = shape()
                 h.setPen(self._pen((255, 230, 0), 255, 3, True)); h.setZValue(Z_HIGHLIGHT)
                 out.append(h)
+        derived = l.derived_points() - ({l.branch[1]} if l.branch else set())   # J itself: the branch's via
         for idx, ((x, y), kind) in enumerate(zip(l.points(), l.point_kinds())):
-            if kind.endswith("via") and self.point_shown(l, layers, idx):   # a ring where the layer changes
-                out += self._via_mark(x, y, idx, l, layers, z + 0.45)
+            if kind.endswith("via") and self.point_shown(l, layers, idx) and idx not in derived:
+                out += self._via_mark(x, y, idx, l, layers, z + 0.45)       # a ring where the layer changes
+        for idx, _ in l.junctions:                      # a J: a diamond where a branch leaves
+            x, y = l.points()[idx]
+            r = 0.22
+            path = QPainterPath(QPointF(x, y - r))
+            for q in ((x + r, y), (x, y + r), (x - r, y), (x, y - r)):
+                path.lineTo(QPointF(*q))
+            jm = QGraphicsPathItem(path)
+            pn = self._pen(JUNCTION_RGB, 255, 2, True)
+            jm.setPen(pn); jm.setBrush(Qt.NoBrush); jm.setZValue(z + 0.46); jm.setData(0, "junction")
+            out.append(jm)
         m = self.transform().m11()
         for it in out:
             it.setVisible(self._shown(it, m))
@@ -633,8 +646,9 @@ class SandboxView(QGraphicsView):
                 continue
             pts = l.points()
             layers = l.seg_layers()
+            along = l.derived_points()                  # a branch's part along its trunk: the trunk's points
             for i, (x, y) in enumerate(pts):
-                if not self.point_shown(l, layers, i):
+                if not self.point_shown(l, layers, i) or i in along:
                     continue
                 end = i in (0, len(pts) - 1)
                 hp = HANDLE_PX - 1 if end else HANDLE_PX
@@ -784,8 +798,9 @@ class SandboxView(QGraphicsView):
         for k, l in enumerate(self.lines):
             pts = [self._px(*p) for p in l.points()]
             layers, widths = l.seg_layers(), l.seg_widths()
+            along = l.derived_segments()
             for s in range(len(pts) - 1):
-                if not self.layer_shown(layers[s]):
+                if not self.layer_shown(layers[s]) or s in along:
                     continue
                 d, _ = _seg_dist(pos.x(), pos.y(), *pts[s], *pts[s + 1])
                 tuned = self.shapes.get((l.key, s))
@@ -873,6 +888,9 @@ class SandboxView(QGraphicsView):
                 if 1 <= h[1] <= len(l.mid):             # the ends (pads) do not move
                     self._drag = [k, h[1], False]       # line, index in points(), moved
                     self._twin_from = (l.mid[h[1] - 1], self._twins_of([(k, h[1])]))
+                return
+            if {hit[1], hit[1] + 1} & l.derived_points():     # it starts at J: J is the trunk's
+                self._say("this segment starts at J (the trunk's point): drag its other point, or J on the trunk")
                 return
             self._seg = {"k": k, "s": hit[1], "px": pos, "start": self.mapToScene(pos.toPoint()),
                          "mid": [tuple(p) for p in l.mid], "layers": l.seg_layers(), "widths": l.seg_widths(),
@@ -985,6 +1003,10 @@ class SandboxView(QGraphicsView):
             if 1 <= i <= len(l.mid) and self._in_pair(l, points=[i]):
                 self._say("paired: unpair to remove a point of the pair")
                 return
+            js = [key for idx, key in l.junctions if idx == i]
+            if js:
+                self._say(f"a branch point (J) of {', '.join(js)}: unbranch first (right-click the point)")
+                return
             if 1 <= i <= len(l.mid):
                 l.widths = join_values(l.seg_widths(), len(l.mid), i - 1)
                 l.vias = point_removed(l.pt_vias(), len(l.mid), i - 1)
@@ -1075,6 +1097,13 @@ class SandboxView(QGraphicsView):
         while todo:                                 # a chain: twins of twins (never back to the same point)
             k, i = todo.pop()
             l = self.lines[k]
+            for idx, key in l.junctions:            # a J: the branch's J moves with it
+                k2 = self.index.get(key)
+                if idx == i and k2 is not None and self.lines[k2].branch:
+                    i2 = self.lines[k2].branch[1]
+                    if (k2, i2) not in seen:
+                        seen.add((k2, i2))
+                        out.append((k2, i2, tuple(self.lines[k2].mid[i2 - 1])))
             for s in (i - 1, i):
                 sh = self._pair_shape(l.key, s)
                 if sh is None:

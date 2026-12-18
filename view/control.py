@@ -251,7 +251,13 @@ def _line_info(window, l):
             d, h, cl = v.via_params(p["via_class"]) if v.via_params else (0, 0, 0)
             p["via"] = {"diameter": d, "drill": h, "clearance": cl}
         points.append(p)
+    br = None
+    if l.branch:
+        trunk, j, side = l.branch
+        br = {"trunk": trunk, "j": j, "at": [_r(v) for v in l.points()[j]], "shared_pad": l.a if side == "a" else l.b,
+              "along": sorted(l.derived_segments())}
     return {"key": l.key, "net": l.net, "class": l.netclass, "a": l.a, "b": l.b,
+            "branch": br, "junctions": [{"point": i, "branch": k} for i, k in l.junctions],
             "a_layers": list(l.a_layers), "b_layers": list(l.b_layers),
             "length": _r(total), "straight": _r(straight), "points": points, "segments": segs}
 
@@ -389,7 +395,8 @@ def set_route(window, a, b, points, layers=None, widths=None, vias=None, tunes=N
     """A line's whole route, listed from pad a: points [[x, y], ...] between the pads; per segment
     (len(points) + 1) layers, width classes ("" = the net's), tunes (null, [amplitude, spacing, corner
     (, off (, bias % (, orthogonal)))], or a pair meander's link id such as "PM1", as `routes` gives it:
-    the segment stays that pair's half);
+    the segment stays that pair's half). A branch line: only its part after J is taken (its part
+    from the shared pad to J is its trunk's: `routes` branch);
     per point incl. the pads (len(points) + 2) via classes. Left out: kept while the count fits."""
     _busy(window)
     key = "|".join(sorted((a, b)))
@@ -414,6 +421,34 @@ def set_route(window, a, b, points, layers=None, widths=None, vias=None, tunes=N
         tunes = [t if isinstance(t, str) else tuple(t) if t else None for t in tunes]
     window.change_paths([(a, b, pts, list(layers), widths, vias, tunes)])
     return _line_info(window, _line(window, key))
+
+
+def branch(window, line, trunk, x, y):
+    """Line `line` (a key) becomes a branch of line `trunk` (they share a pad) at J = (x, y), a point of the
+    trunk: its part from the shared pad to J is the trunk's from then on (one copy of that copper), its own
+    part is what it had after J. One undo step."""
+    _busy(window)
+    _line(window, line); _line(window, trunk)
+    err = window.do_branch(line, trunk, (float(x), float(y)))
+    if err:
+        raise CommandError(err)
+    return _line_info(window, _line(window, line))
+
+
+def unbranch(window, line):
+    """A branch line a plain line again (its route as it is). One undo step."""
+    _busy(window)
+    if line not in window.session.branches:
+        raise CommandError(f"{line} is no branch")
+    window.unbranch(line)
+    return _line_info(window, _line(window, line))
+
+
+def branch_overlaps(window):
+    """Every line that runs from a pad over the same points as another line of its net becomes that line's
+    branch (the longer one: the trunk; J: the last shared point). One undo step. [[branch, trunk, J]]."""
+    _busy(window)
+    return [[k, t, list(at)] for k, t, at in window.branch_overlaps()]
 
 
 def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=None, paired=None,
@@ -564,6 +599,9 @@ COMMANDS = {
     "note": (note, False),
     "select": (select, True),
     "set_route": (set_route, True),
+    "branch": (branch, True),
+    "unbranch": (unbranch, True),
+    "branch_overlaps": (branch_overlaps, True),
     "edit": (edit, True),
     "net_width_class": (net_width_class, True),
     "add_nets": (add_nets, True),

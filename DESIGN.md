@@ -70,6 +70,40 @@ right, and the crossings count tells how good the topology is.
 - Undo / redo (Edit menu, Ctrl+Z / Ctrl+Y) of the path edits, per session
   of the window.
 
+### Branches (J)
+
+A line runs pad to pad, so a tail that leaves another line in the middle
+(a termination resistor's tail off an address trunk) has to run from the
+pad it shares with the trunk back along the trunk to the branch point J,
+then on. Kept as two independent routes, the shared run is the same copper
+stored twice: an edit of one line makes them part into a loop.
+
+- A branch (`Session.branches`: branch line key -> (trunk key, J);
+  session.toml `[[branches]]` line, trunk, x, y) ties them: the branch
+  line's part from the shared pad to J is always the trunk's (points,
+  segment layers, widths, point vias; no meanders there), rebuilt each
+  time either line is set (`Session.set_path`).
+- The paths keep the branch line's whole route, so everything that reads
+  paths alone (lengths, timing, export, old files) sees the real copper.
+- The trunk's edit carries the branch: J moved (same point count: the
+  point at J's index; else the nearest new point), a point added or moved
+  before J goes into the branch too; J gone: the branch goes and the line
+  keeps its route (the status bar says so).
+- The branch line's own edit takes only its part after J; whatever it
+  gives before J is replaced by the trunk's.
+- On screen the shared part is the trunk's only: the branch line draws,
+  picks and counts crossings only after J; J is a magenta diamond on the
+  trunk; J cannot be removed (double click) while it is one; dragging J on
+  the trunk drags the branch's J with it; a branch's segment that starts at
+  J does not drag (J is the trunk's).
+- Made by: the point menu of a trunk point ("Branch <pad> from here"),
+  Edit > "Branch overlapping lines (J)" (every line running from a pad over
+  the same points as another line of its net; the longer one is the trunk,
+  J the last shared point), control `branch` / `branch_overlaps`. Undone by
+  the segment or point menu "unbranch", control `unbranch`.
+- Length: a branch line's length still counts its part along the trunk
+  (straight: a meander there is the trunk's, not counted for the branch).
+
 ## Window (`view/`, PySide6)
 
 Two parts, a splitter:

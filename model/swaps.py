@@ -38,6 +38,13 @@ def apply_swaps(board, swaps):
     return replace(board, footprints=fps)
 
 
+def rekey_branches(branches, p, q):
+    """Session branches after swapping pads p and q: the line keys moved like the paths'."""
+    swap = {p: q, q: p}
+    rk = lambda key: "|".join(sorted(swap.get(e, e) for e in key.split("|")))
+    return {rk(k): (rk(t), at) for k, (t, at) in branches.items()}
+
+
 def rekey_paths(paths, p, q):
     """Session paths after swapping pads p and q: a line o -> p is now o -> q (and back)."""
     swap = {p: q, q: p}
