@@ -221,6 +221,16 @@ commands on your machine will do (Claude Code, for example). Tell it in plain
 words: "read the documentation in `<path to untangler>`" — `README.md` and
 `CLAUDE.md` there tell it how to find the open window and talk to it.
 
+**Which assistant:** use different agents at different stages. Our
+experience as of 18.12.2026:
+
+- **GPT Astra 6.3** did very well at routing complex parts of the board;
+- **Claude Opus** is ideal for the whole development cycle: schematic, board,
+  code and checks.
+
+Both work through the same channel and the same documentation, so you can
+hand a task from one to the other mid-project.
+
 **The workflow:**
 
 1. Open your project in the untangler and turn on **Claude edits** in the
