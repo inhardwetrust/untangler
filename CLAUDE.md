@@ -140,7 +140,11 @@ directly while the window runs.
     included): left out (or null), each is kept while the number of points
     stays; given, it must be the whole list: a short list leaves the rest
     empty, so other segments lose their meanders / widths. Build it from
-    `routes` and change only the entry meant;
+    `routes` and change only the entry meant. `tunes` entries: null,
+    `[a, s, corner (, off (, bias (, orthogonal)))]`, or a pair meander's
+    link id (`routes` tune.link, e.g. "PM1"): the segment stays that pair's
+    half, so a paired line can take a new point count (unknown links and a
+    count other than the segments' are refused);
   - `edit x= y=` gives every picked point the same value: to move a
     segment (both ends, a via with them) use `set_route`.
 - Recipes (one undo step each):

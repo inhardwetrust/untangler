@@ -157,6 +157,21 @@ r = ask("edit", objects=[["seg", kp, 1]], tune=[1.4, 0.7, 100])
 check(r["ok"] and w.session.pair_tunes[link][6] == 0.0 and w.session.pair_tunes[link][0] == 1.4, "tune=[...]: orientation kept")
 r = ask("edit", objects=[["seg", kp, 1]], orientation="diagonal")
 check(not r["ok"], "control: a wrong orientation refused")
+# set_route keeps a pair's half through its link id while the point count changes
+rp = ask("routes", key=kp)["result"][0]
+pts = [p_["xy"] for p_ in rp["points"]][1:-1]
+end = [p_["xy"] for p_ in rp["points"]][-1]
+mid = [(pts[-1][0] + end[0]) / 2, (pts[-1][1] + end[1]) / 2]          # a point more on the last segment
+lay = [s_["layer"] for s_ in rp["segments"]]
+r = ask("set_route", a=rp["a"], b=rp["b"], points=pts + [mid], layers=lay + [lay[-1]],
+        tunes=[None, link, None, None])
+sp = w.shapes[(kp, 1)]
+check(r["ok"] and line(P).seg_tunes()[1] == link and sp.kind == "pair" and sp.meander and not sp.status,
+      f"set_route with a link id: still the pair's meander ({r.get('error')})")
+r = ask("set_route", a=rp["a"], b=rp["b"], points=pts, layers=lay, tunes=[None, "PM99", None])
+check(not r["ok"] and "unknown pair meander" in r["error"], "set_route: an unknown link refused")
+r = ask("set_route", a=rp["a"], b=rp["b"], points=pts, layers=lay, tunes=[None, link])
+check(not r["ok"] and "segments" in r["error"], "set_route: a wrong tune count refused")
 cs.close()
 w.close()
 shutil.rmtree(tmp, ignore_errors=True)

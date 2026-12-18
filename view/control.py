@@ -387,8 +387,9 @@ def select(window, nets=None, objects=None):
 
 def set_route(window, a, b, points, layers=None, widths=None, vias=None, tunes=None):
     """A line's whole route, listed from pad a: points [[x, y], ...] between the pads; per segment
-    (len(points) + 1) layers, width classes ("" = the net's), tunes (null or [amplitude, spacing, corner
-    (, off (, bias %))]);
+    (len(points) + 1) layers, width classes ("" = the net's), tunes (null, [amplitude, spacing, corner
+    (, off (, bias % (, orthogonal)))], or a pair meander's link id such as "PM1", as `routes` gives it:
+    the segment stays that pair's half);
     per point incl. the pads (len(points) + 2) via classes. Left out: kept while the count fits."""
     _busy(window)
     key = "|".join(sorted((a, b)))
@@ -403,8 +404,15 @@ def set_route(window, a, b, points, layers=None, widths=None, vias=None, tunes=N
     bad = [x for x in layers if x not in known]
     if bad:
         raise CommandError(f"unknown layers {bad}")
-    window.change_paths([(a, b, pts, list(layers), widths, vias,
-                          None if tunes is None else [tuple(t) if t else None for t in tunes])])
+    if tunes is not None:
+        if len(tunes) != n:
+            raise CommandError(f"tunes: {len(tunes)} for {n} segments")
+        links = window.session.pair_tunes
+        bad = [t for t in tunes if isinstance(t, str) and t not in links]
+        if bad:
+            raise CommandError(f"unknown pair meander links {bad} (known: {sorted(links)})")
+        tunes = [t if isinstance(t, str) else tuple(t) if t else None for t in tunes]
+    window.change_paths([(a, b, pts, list(layers), widths, vias, tunes)])
     return _line_info(window, _line(window, key))
 
 
