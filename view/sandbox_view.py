@@ -55,6 +55,7 @@ from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsLineItem, QGraphic
                                QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView)
 
 from model.board import union_box
+from model.corners import apply_corners
 from model.tuning import resolve
 from model.pairs import coupled_runs, zigzag
 from model.connections import (insert_point, join_values, point_inserted, point_removed, points_after_segment_move,
@@ -163,8 +164,10 @@ class SandboxView(QGraphicsView):
     pad_menu = Signal(str, QPoint)            # a right click on a KiCad pad (no line there): "U6.B8", global pos
     point_menu = Signal(str, int, QPoint)     # a right click on a point (a shown handle): line key, index in points()
     via_menu = Signal(str, QPoint)            # a right click on a KiCad via (no line there): its key, global pos
-    path_changed = Signal(str, str, list, list, list, list, list)   # a, b, points, layers, widths, point vias, tunes
-    paths_changed = Signal(list)        # [(a, b, points, layers, widths, vias, tunes)]: a drag that moved pair twins
+    path_changed = Signal(str, str, list, list, list, list, list, list)   # a, b, points, layers, widths, point
+                                        # vias, tunes, point corners
+    paths_changed = Signal(list)        # [(a, b, points, layers, widths, vias, tunes, corners)]: a drag that moved
+                                        # pair twins
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -198,6 +201,8 @@ class SandboxView(QGraphicsView):
         self.diff_pairs = []            # [(net p, net n, gap mm)]: both nets chosen
         self.pair_tunes = {}            # pair meander links (the session's)
         self.shapes = {}                # (line key, segment) -> tuning.Shape: the meanders as drawn
+        self.drawn = {}                 # (line key, segment) -> polyline: a segment a rounded corner changed
+        self.corner_info = {}           # (line key, point) -> a rounded corner's facts (model/corners.py)
         self.dp_tolerance = 0.05        # mm: coupled while centers <= gap + (w1 + w2) / 2 + this
         self.pair_items = []            # the zigzags drawn
         self.shown_layers = None        # layers whose outlines are drawn (Work layers, eye open); None = all
@@ -533,7 +538,9 @@ class SandboxView(QGraphicsView):
                 continue
             zs = z + self.layer_rank(lay)
             tuned = self.shapes.get((l.key, s))         # a meander (single or a pair's half), see model/tuning.py
-            shape = (lambda pts=tuned.pts: _polyline_item(pts)) if tuned and tuned.meander else \
+            cut = self.drawn.get((l.key, s))            # rounded at an end (model/corners.py): drawn as that
+            shape = (lambda pts=cut: _polyline_item(pts)) if cut else \
+                (lambda pts=tuned.pts: _polyline_item(pts)) if tuned and tuned.meander else \
                 (lambda: QGraphicsLineItem(x0, y0, x1, y1))
             if tuned and tuned.status.startswith("broken"):     # kept but not built: a red dashed mark
                 bm = QGraphicsLineItem(x0, y0, x1, y1)
@@ -642,8 +649,9 @@ class SandboxView(QGraphicsView):
         return any(self.layer_shown(layers[s]) for s in (i - 1, i) if 0 <= s < len(layers))
 
     def recompute_shapes(self):
-        """The meanders' shapes (single and pairs) of the lines as they are now."""
+        """The meanders' shapes (single and pairs) and the rounded corners of the lines as they are now."""
         self.shapes = resolve(self.lines, self.pair_tunes, self.diff_pairs, self.dp_tolerance, self.seg_width)
+        self.drawn, self.corner_info = apply_corners(self.lines, self.shapes)
 
     def _redraw_line(self, k):
         """Redraw line k (during an edit); a pair meander's other half follows."""
@@ -916,7 +924,7 @@ class SandboxView(QGraphicsView):
                 return
             self._seg = {"k": k, "s": hit[1], "px": pos, "start": self.mapToScene(pos.toPoint()),
                          "mid": [tuple(p) for p in l.mid], "layers": l.seg_layers(), "widths": l.seg_widths(),
-                         "vias": l.pt_vias(), "tunes": l.seg_tunes(),
+                         "vias": l.pt_vias(), "tunes": l.seg_tunes(), "corners": l.pt_corners(),
                          "moved": False, "twins": self._twins_of([(k, hit[1]), (k, hit[1] + 1)])}
             return
         super().mousePressEvent(event)
@@ -1032,6 +1040,7 @@ class SandboxView(QGraphicsView):
             if 1 <= i <= len(l.mid):
                 l.widths = join_values(l.seg_widths(), len(l.mid), i - 1)
                 l.vias = point_removed(l.pt_vias(), len(l.mid), i - 1)
+                l.corners = point_removed(l.pt_corners(), len(l.mid), i - 1)
                 l.tunes = tunes_join(l.seg_tunes(), len(l.mid), i - 1)
                 l.mid, l.layers = remove_point(l.mid, l.seg_layers(), i - 1)
                 self.objects = set()
@@ -1054,6 +1063,7 @@ class SandboxView(QGraphicsView):
         # segment s runs from point s to s+1: the new point is mid[s], points()[s + 1]
         l.widths = split_values(l.seg_widths(), len(l.mid), s)
         l.vias = point_inserted(l.pt_vias(), len(l.mid), s)
+        l.corners = point_inserted(l.pt_corners(), len(l.mid), s)
         l.tunes = tunes_split(l.seg_tunes(), len(l.mid), s)
         l.mid, l.layers = insert_point(l.mid, l.seg_layers(), s, (x, y))
         self.set_selection([l.net], [("pt", l.key, s + 1)])
@@ -1100,10 +1110,10 @@ class SandboxView(QGraphicsView):
         if twins:                                   # pair twins moved too: all the lines in one step
             ks = [k] + sorted({kk for kk, _, _ in twins} - {k})
             self.paths_changed.emit([(x.a, x.b, [tuple(p) for p in x.mid], x.seg_layers(), x.seg_widths(),
-                                      x.pt_vias(), x.seg_tunes()) for x in (self.lines[kk] for kk in ks)])
+                                      x.pt_vias(), x.seg_tunes(), x.pt_corners()) for x in (self.lines[kk] for kk in ks)])
             return
         self.path_changed.emit(l.a, l.b, [tuple(p) for p in l.mid], l.seg_layers(), l.seg_widths(), l.pt_vias(),
-                               l.seg_tunes())
+                               l.seg_tunes(), l.pt_corners())
 
     # ---- pairs: twins ----
     def _pair_shape(self, key, s):
@@ -1204,6 +1214,7 @@ class SandboxView(QGraphicsView):
             l.layers = self.segment_moved_layers(seg["layers"], seg["s"], len(seg["mid"]))
             l.widths = self.segment_moved_layers(seg["widths"], seg["s"], len(seg["mid"]))
             l.vias = points_after_segment_move(seg["vias"], seg["s"], len(seg["mid"]))
+            l.corners = points_after_segment_move(seg["corners"], seg["s"], len(seg["mid"]))
             l.tunes = tunes_after_segment_move(seg["tunes"], seg["s"], len(seg["mid"]))
             s0 = seg["s"] + (1 if seg["s"] == 0 else 0)          # a point was made at pad a: the segment moved on
             self.objects = {("seg", l.key, s0)}

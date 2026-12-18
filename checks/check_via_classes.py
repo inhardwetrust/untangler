@@ -98,6 +98,7 @@ v.right_click(QPointF(v.mapFromScene(QPointF(*mid))))
 check(got == [(key, 1)] and v.objects == {("pt", key, 1)}, f"right click on the point: picked, its menu asked ({got})")
 m = w.point_menu(key, 1)
 acts = [a for a in m.actions() if a.isCheckable()]
+acts = acts[:2]                                     # the via classes (the Corner section follows)
 check([a.text().split()[0] for a in acts] == ["Default", "small"] and acts[1].isChecked(), "menu: Default / small, small checked")
 acts[0].trigger(); app.processEvents()
 check(next(l for l in w.lines if l.net == "/DDR3_DQ8").pt_vias() == ["", "", ""], "menu: Default set")

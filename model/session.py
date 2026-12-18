@@ -46,6 +46,7 @@
 #   tune_spacing = 0.4
 #   tune_corner = 100.0                # % of spacing / 2: 0 square, 100 round
 #   dp_tolerance = 0.05                # (top level) Project: how much farther than its gap a pair still couples
+#   corner_radius = 0.2                # (top level) Project: the radius a corner gets when rounded (mm)
 #   [[diff_pairs]]                     # the Diff pairs tab, in order
 #   name = "DQS0"
 #   p = "/DDR3_DQS0_P"                 # the two nets ("" = not chosen yet)
@@ -73,6 +74,8 @@
 #   widths = ["", "fine", ""]          # per segment from a: a width class ("" = the net's); absent: all ""
 #   vias = ["", "small", "", ""]       # per point from a (the ends too): a via class ("" = Default);
 #                                      # kept even where the point is no via now; absent: all ""
+#   corners = [0.0, 0.2, 0.0, 0.0]     # per point from a (the ends too): a rounded corner's radius, mm
+#                                      # (0 = square; model/corners.py); absent: all square
 #   tunes = [[], [1.0, 0.4, 100.0], "PM1"]  # per segment from a: [] or [amplitude, spacing mm, corner %
 #                                        # (, 1 = suppressed (, bias % (, 1 = orthogonal)))] (a meander; corner: radius, % of
 #                                        # spacing / 2; [a, s] = corner 0; bias: the wave's middle off the
@@ -171,6 +174,8 @@ VIA_PARAMS = ("diameter", "drill", "clearance")
 DEFAULT_TUNE = (1.0, 0.4, 100.0)   # a new meander: amplitude (full height), spacing (leg to leg) mm, corner %
 DEFAULT_DP_GAP = 0.1               # mm, edge to edge
 DEFAULT_DP_TOLERANCE = 0.05        # mm
+DEFAULT_CORNER_RADIUS = 0.2        # mm: a corner rounded from the menu / Properties gets this (Project tab)
+CORNER_RADIUS_MAX = 50.0
 DEFAULT_CLASS = "Default"          # the width class every net has unless given another; its width: track_width
 
 
@@ -178,6 +183,15 @@ def _fit(values, n, empty):
     """A per-segment / per-point list cut or filled to n."""
     v = list(values or [])[:n]
     return v + [empty] * (n - len(v))
+
+
+def corner_norm(x):
+    """A point's corner radius: 0.0 (square) or a radius in mm, rounded, at most CORNER_RADIUS_MAX."""
+    try:
+        r = float(x or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return round(min(r, CORNER_RADIUS_MAX), 4) if r > 0 else 0.0
 
 
 def _at(points, xy, tol=1e-4):
@@ -254,6 +268,7 @@ class Session:
                                                          # bias, orthogonal)
     dp_tolerance: float = DEFAULT_DP_TOLERANCE           # mm: coupled while no farther than gap + this
     tune_default: tuple = DEFAULT_TUNE                   # a new meander's (amplitude, spacing), Project tab
+    corner_radius: float = DEFAULT_CORNER_RADIUS         # a corner rounded gets this radius (mm), Project tab
     net_width: dict = field(default_factory=dict)        # net -> width class name (absent: "Default")
     hidden_classes: list = field(default_factory=list)
     layers: list = field(default_factory=list)           # SandboxItem: the Work layers, in order
@@ -370,10 +385,10 @@ class Session:
     def _map_paths(self, idx, f):
         """Every kept per-segment (idx 3: widths) or per-point (idx 4: vias) class through f."""
         for key, v in list(self.paths.items()):
-            v = list((tuple(v) + ([], [], []))[:6])
+            v = list((tuple(v) + ([], [], [], []))[:7])
             v[idx] = [f(c) for c in v[idx]]
-            a, pts, lay, wid, vs, tn = v
-            if pts or any(lay) or any(wid) or any(vs) or any(tn):
+            a, pts, lay, wid, vs, tn, cr = v
+            if pts or any(lay) or any(wid) or any(vs) or any(tn) or any(cr):
                 self.paths[key] = tuple(v)
             else:
                 del self.paths[key]
@@ -610,9 +625,9 @@ class Session:
         self.fps.set_visible(ref, visible)
 
     # ---- paths ----
-    def set_path(self, a, b, points, layers=None, widths=None, vias=None, tunes=None):
+    def set_path(self, a, b, points, layers=None, widths=None, vias=None, tunes=None, corners=None):
         """The points of the line a -> b (listed from a), its segments' layers and width classes, its
-        points' via classes; nothing of these = a plain straight line again (nothing kept). A branch line
+        points' via classes and corner radii; nothing of these = a plain straight line again (nothing kept). A branch line
         (see Branches): only its part after J is taken, the part before is the trunk's."""
         key = "|".join(sorted((a, b)))
         old = self.paths.get(key)
@@ -627,15 +642,18 @@ class Session:
         tn = [tune_norm(t) if t and not tune_error(t) else None
               for t in (tunes or [])][:n]
         tn += [None] * (n - len(tn))
+        cr = [corner_norm(x) for x in (corners or [])][:n + 1]
+        cr += [0.0] * (n + 1 - len(cr))
         if key in self.branches:
             if not points:
                 self.branches.pop(key)
             else:
-                lists = [[tuple(p) for p in points], lay, wid, vs, tn]
+                lists = [[tuple(p) for p in points], lay, wid, vs, tn, cr]
                 self._sync_branch(key, lists if a == self.branch_pad(key) else [x[::-1] for x in lists])
                 return
-        if points or any(lay) or any(wid) or any(vs) or any(tn):
-            self.paths[key] = (a, [(round(float(x), 4), round(float(y), 4)) for x, y in points], lay, wid, vs, tn)
+        if points or any(lay) or any(wid) or any(vs) or any(tn) or any(cr):
+            self.paths[key] = (a, [(round(float(x), 4), round(float(y), 4)) for x, y in points], lay, wid, vs, tn,
+                               cr)
         else:
             self.paths.pop(key, None)
         self._trunk_changed(key, old)
@@ -648,11 +666,13 @@ class Session:
         return next(iter(shared)) if len(shared) == 1 else ""
 
     def oriented(self, key, start):
-        """[mid, layers, widths, vias, tunes] of the kept path `key`, listed from pad `start` (full lengths)."""
+        """[mid, layers, widths, vias, tunes, corners] of the kept path `key`, listed from pad `start` (full
+        lengths)."""
         v = self.paths.get(key)
-        a, pts, lay, wid, vs, tn = (tuple(v) + ([], [], [], []))[:6] if v else (start, [], [], [], [], [])
+        a, pts, lay, wid, vs, tn, cr = (tuple(v) + ([], [], [], [], []))[:7] if v else (start, [], [], [], [], [], [])
         n = len(pts) + 1
-        out = [[tuple(p) for p in pts], _fit(lay, n, ""), _fit(wid, n, ""), _fit(vs, n + 1, ""), _fit(tn, n, None)]
+        out = [[tuple(p) for p in pts], _fit(lay, n, ""), _fit(wid, n, ""), _fit(vs, n + 1, ""), _fit(tn, n, None),
+               _fit(cr, n + 1, 0.0)]
         return out if a == start else [x[::-1] for x in out]
 
     def junctions(self, trunk):
@@ -695,11 +715,11 @@ class Session:
 
     def _sync_branch(self, key, cur=None, jj=None):
         """The branch line's part up to J made the trunk's; its own part (after J) from cur ([mid, layers,
-        widths, vias, tunes] from the shared pad; else the kept one): after J where J is in it, else after
+        widths, vias, tunes, corners] from the shared pad; else the kept one): after J where J is in it, else after
         point jj (else after the point where the kept route has J). J no longer on the trunk: unbranched."""
         trunk, at = self.branches[key]
         pad = self.branch_pad(key)
-        tm, tl, tw, tv, tt = self.oriented(trunk, pad)
+        tm, tl, tw, tv, tt, tc = self.oriented(trunk, pad)
         j = _at(tm, at)
         if j is None or not pad:
             self.branches.pop(key, None)
@@ -711,12 +731,14 @@ class Session:
             k = jj if jj is not None else _at(kept[0], at)
         if k is None:                           # nowhere to cut: the whole own route after J
             k = -1
-        m, l, w, v, t = cur
+        m, l, w, v, t = cur[:5]
+        c = cur[5] if len(cur) > 5 else _fit([], len(m) + 2, 0.0)
         mid = tm[:j + 1] + [tuple(p) for p in m[k + 1:]]
         old = self.paths.get(key)
         self.paths[key] = (pad, [(round(float(x), 4), round(float(y), 4)) for x, y in mid],
                            tl[:j + 1] + list(l[k + 1:]), tw[:j + 1] + list(w[k + 1:]),
-                           tv[:j + 2] + list(v[k + 2:]), [None] * (j + 1) + list(t[k + 1:]))
+                           tv[:j + 2] + list(v[k + 2:]), [None] * (j + 1) + list(t[k + 1:]),
+                           tc[:j + 2] + list(c[k + 2:]))
         self._trunk_changed(key, old)
 
     def _trunk_changed(self, key, old):
@@ -760,6 +782,13 @@ class Session:
             return []
         return list(v[4]) if v[0] == a else list(reversed(v[4]))
 
+    def path_corners(self, a, b):
+        """The kept point corner radii of the line a -> b, listed from a ([] = none kept)."""
+        v = self.paths.get("|".join(sorted((a, b))))
+        if not v or len(v) < 7:
+            return []
+        return list(v[6]) if v[0] == a else list(reversed(v[6]))
+
     def path_widths(self, a, b):
         """The kept segment width classes of the line a -> b, listed from a ([] = none kept)."""
         v = self.paths.get("|".join(sorted((a, b))))
@@ -779,7 +808,7 @@ class Session:
 
     def paths_copy(self):
         return {k: (v[0], list(v[1]), list(v[2]), list(v[3]) if len(v) > 3 else [], list(v[4]) if len(v) > 4 else [],
-                    list(v[5]) if len(v) > 5 else []) for k, v in self.paths.items()}
+                    list(v[5]) if len(v) > 5 else [], list(v[6]) if len(v) > 6 else []) for k, v in self.paths.items()}
 
     # ---- file ----
     @staticmethod
@@ -830,6 +859,8 @@ class Session:
             s.tune_default = td if not tune_error(td) else DEFAULT_TUNE
             tol = float(d.get("dp_tolerance", DEFAULT_DP_TOLERANCE))
             s.dp_tolerance = tol if 0 <= tol <= TRACK_WIDTH_MAX else DEFAULT_DP_TOLERANCE
+            cr = float(d.get("corner_radius", DEFAULT_CORNER_RADIUS))
+            s.corner_radius = cr if 0 < cr <= CORNER_RADIUS_MAX else DEFAULT_CORNER_RADIUS
             for it in d.get("diff_pairs", []):
                 name, gap = str(it["name"]).strip(), float(it.get("gap", DEFAULT_DP_GAP))
                 if name and name not in s.diff_pair_names() and 0 < gap <= TRACK_WIDTH_MAX:
@@ -851,7 +882,8 @@ class Session:
                            [str(x) for x in it.get("layers", [])], [str(x) for x in it.get("widths", [])],
                            [str(x) for x in it.get("vias", [])],
                            [tuple(float(v) for v in x) if isinstance(x, list) and 2 <= len(x) <= 6 else
-                            x if isinstance(x, str) and x else None for x in it.get("tunes", [])])
+                            x if isinstance(x, str) and x else None for x in it.get("tunes", [])],
+                           [float(x) for x in it.get("corners", [])])
             for it in d.get("branches", []):
                 key, trunk = str(it["line"]), str(it["trunk"])
                 if key in s.paths and trunk in s.paths:
@@ -867,7 +899,8 @@ class Session:
                "hidden_classes = [" + ", ".join(q(c) for c in self.hidden_classes) + "]"] + \
               [f"via_{k} = {self.via_default[i]!r}" for i, k in enumerate(VIA_PARAMS)] + \
               [f"dp_tolerance = {self.dp_tolerance!r}", f"tune_amplitude = {self.tune_default[0]!r}",
-               f"tune_spacing = {self.tune_default[1]!r}", f"tune_corner = {self.tune_default[2]!r}"] + \
+               f"tune_spacing = {self.tune_default[1]!r}", f"tune_corner = {self.tune_default[2]!r}",
+               f"corner_radius = {self.corner_radius!r}"] + \
               (["layers_set = true"] if self.layers_set else []) + [""]
         for it in self.sandbox:
             out += ["[[sandbox]]", f"ref = {q(it.ref)}", f"visible = {b(it.visible)}", ""]
@@ -901,7 +934,7 @@ class Session:
             trunk, (x, y) = self.branches[key]
             out += ["[[branches]]", f"line = {q(key)}", f"trunk = {q(trunk)}", f"x = {x!r}", f"y = {y!r}", ""]
         for key in sorted(self.paths):
-            a, pts, lay, wid, vs, tn = (tuple(self.paths[key]) + ([], [], []))[:6]
+            a, pts, lay, wid, vs, tn, cr = (tuple(self.paths[key]) + ([], [], [], []))[:7]
             other = key.split("|")[1] if key.split("|")[0] == a else key.split("|")[0]
             out += ["[[paths]]", f"a = {q(a)}", f"b = {q(other)}",
                     "points = [" + ", ".join(f"[{x!r}, {y!r}]" for x, y in pts) + "]"] + \
@@ -909,7 +942,8 @@ class Session:
                    (["widths = [" + ", ".join(q(x) for x in wid) + "]"] if any(wid) else []) + \
                    (["vias = [" + ", ".join(q(x) for x in vs) + "]"] if any(vs) else []) + \
                    (["tunes = [" + ", ".join(_tune_toml(t, q) for t in tn) + "]"]
-                    if any(tn) else []) + [""]
+                    if any(tn) else []) + \
+                   (["corners = [" + ", ".join(repr(float(x)) for x in cr) + "]"] if any(cr) else []) + [""]
         return "\n".join(out)
 
     def save(self):

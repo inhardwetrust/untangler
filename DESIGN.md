@@ -105,6 +105,36 @@ stored twice: an edit of one line makes them part into a loop.
 - Length: a branch line's length still counts its part along the trunk
   (straight: a meander there is the trunk's, not counted for the branch).
 
+### Rounded corners
+
+A point may carry a corner radius (`Line.corners`, one per point of
+points(), the ends too; session.toml `corners`, absent: all square). 0 is a
+square corner, the default: most turns are 45° and need nothing. Rounded,
+the corner is an arc tangent to the two pieces that meet there
+(`model/corners.py`), the same arc KiCad stores as start / mid / end.
+
+- The pieces are what is drawn: a plain segment, or a meander's lead (its
+  straight run at the end, what its own rounded corner leaves of it), so
+  the exit from a meander can be rounded.
+- Room: the arc takes r * tan(turn / 2) from each piece; a plain segment
+  gives its length, half when both its ends are rounded; a meander gives
+  its lead. A larger radius is lowered to what fits (applied < radius, the
+  status says so).
+- Not drawn (the radius kept, the reason in Properties / `routes`): a pad,
+  a via (an arc on two layers), a branch point J, a diff pair's point
+  (single lines only for now).
+- Drawn and measured from one place: `apply_corners` after `resolve`
+  gives each changed segment's polyline (each takes its half of the arc);
+  the view draws it, `seg_length` measures it.
+- Edits carry the corners like the via classes: a point added gets none,
+  a removed point takes its corner with it; an edit that changes the point
+  count without giving them drops them.
+- The Project tab's corner radius (`corner_radius`) is what a corner gets
+  when rounded: point menu > Round, Properties (Corner radius, a spin box),
+  Edit > Round meander joints (every point where a single meander meets
+  the next segment, on the picked nets or all lines), control `edit
+  corner=` / `round_meander_joints`.
+
 ## Window (`view/`, PySide6)
 
 Two parts, a splitter:

@@ -13,6 +13,8 @@
 #   are no farther apart than the pair's gap + this.
 # - New meander: the amplitude and spacing a segment's meander starts with
 #   (each meander then keeps its own, edited in the Selection tab).
+# - Corner radius: the radius a point's corner gets when it is rounded (point
+#   menu, Properties, Edit > Round meander joints); a corner keeps its own.
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QDoubleSpinBox, QFormLayout, QFrame, QGroupBox, QLabel, QScrollArea, QSizePolicy,
@@ -20,8 +22,8 @@ from PySide6.QtWidgets import (QDoubleSpinBox, QFormLayout, QFrame, QGroupBox, Q
 
 from view.properties import wheel_only_focused
 
-from model.session import (DEFAULT_DP_TOLERANCE, DEFAULT_TRACK_WIDTH, DEFAULT_TUNE, DEFAULT_VIA, TRACK_WIDTH_MAX, TRACK_WIDTH_MIN,
-                           VIA_PARAMS)
+from model.session import (CORNER_RADIUS_MAX, DEFAULT_CORNER_RADIUS, DEFAULT_DP_TOLERANCE, DEFAULT_TRACK_WIDTH,
+                           DEFAULT_TUNE, DEFAULT_VIA, TRACK_WIDTH_MAX, TRACK_WIDTH_MIN, VIA_PARAMS)
 
 
 def _spin(value, tip, lo=TRACK_WIDTH_MIN):
@@ -93,6 +95,13 @@ class ProjectPrefs(QWidget):
         tf.addRow("Corner", c)
         self.tune["corner"] = c
         lay.addWidget(tb)
+        cf = QFormLayout()
+        self.corner_radius = _spin(DEFAULT_CORNER_RADIUS, "a corner rounded (point menu, Properties, Edit > Round "
+                                   "meander joints) gets this radius; each corner keeps its own after")
+        self.corner_radius.setRange(0.01, CORNER_RADIUS_MAX)
+        self.corner_radius.valueChanged.connect(lambda v: self.changed.emit("corner_radius", round(v, 4)))
+        cf.addRow("Corner radius", self.corner_radius)
+        lay.addLayout(cf)
         note = QLabel("Kept in the project's untangler/session.toml.")
         note.setStyleSheet("color: #777;")
         note.setWordWrap(True)
@@ -102,6 +111,7 @@ class ProjectPrefs(QWidget):
     def set_values(self, session):
         """Show the session's values (no `changed` emitted)."""
         boxes = [(self.track_width, session.track_width), (self.dp_tolerance, session.dp_tolerance),
+                 (self.corner_radius, session.corner_radius),
                  (self.tune["amplitude"], session.tune_default[0]), (self.tune["spacing"], session.tune_default[1]), (self.tune["corner"], session.tune_default[2])] + \
                 [(self.via[k], session.via_default[i]) for i, k in enumerate(VIA_PARAMS)]
         for box, val in boxes:

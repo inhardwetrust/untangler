@@ -86,6 +86,18 @@ python -m venv .venv
 - **Selection:** click a point or a segment; Ctrl+click adds more.
   Properties shows and edits what is picked: net, pads with their pin names,
   layer, width, length, meander.
+- **Rounded corners:** a point's corner can be an arc, as KiCad's arc tracks.
+  Off by default (lines usually turn at 45° anyway); turn it on where you see
+  a sharp turn: point menu > Round, then tune the radius in Properties
+  (Corner radius). A new rounded corner gets the Project tab's radius.
+  - The arc fits the room it has: a plain segment's length (half, when both
+    of its ends are rounded) or a meander's lead, so the exit from a meander
+    into the next segment can be rounded.
+  - Edit > **Round meander joints** rounds every point where a meander
+    meets the next segment, on the picked nets or on all lines.
+  - Not on a via, a pad, a branch point J or a diff pair's point (single
+    lines only, for now): the radius is kept, Properties says why.
+  - The length counts the arcs.
 - **Undo / redo:** Ctrl+Z / Ctrl+Y; every edit is one step.
 
 | Point menu: via class | Segment menu of a picked pair: swaps, meander |

@@ -61,7 +61,8 @@ draft lines, dumb swaps, and pushing the result back to KiCad.
   `checks/check_tune_box.py` (the meander's area against the drawn copper),
   `checks/check_tune_bias.py` (bias: one-sided / uneven meanders, single and pair),
   `checks/check_tune_orient.py` (orientation along / orthogonal, single and pair),
-  `checks/check_branches.py` (branch points J: trunk edits carry the branch, unbranch, toml, control)
+  `checks/check_branches.py` (branch points J: trunk edits carry the branch, unbranch, toml, control),
+  `checks/check_corners.py` (rounded corners: the arc, room, via, undo, toml, control, meander joints)
   (offscreen; with --keep it saves two screenshots).
 - `model/` plain data, no Qt, no kipy: `board.py`, `connections.py`
   (MST lines, crossings), `session.py`.
@@ -110,9 +111,10 @@ directly while the window runs.
 - Edit (only while the toolbar's "Claude edits" is on; the user decides;
   refused while the user drags: wait, retry):
   - `select nets= objects=` (show the user what is meant),
-  - `set_route a= b= points= [layers= widths= vias= tunes=]` (a line's
-    whole route from pad a),
-  - `edit objects= [layer= width= via= tune= tune_off= paired= orientation= x= y=]` (several
+  - `set_route a= b= points= [layers= widths= vias= tunes= corners=]` (a
+    line's whole route from pad a; corners: per point, pads included, mm,
+    0 = square),
+  - `edit objects= [layer= width= via= tune= tune_off= paired= orientation= x= y= corner=]` (several
     properties, one undo step; tune: `[amplitude, spacing, corner %
     (, bias %)]` (on a pair's half: the link's; bias: the wave's middle
     off the segment, % of A/2, + to the first leg's side, +-100 one-sided;
@@ -131,6 +133,14 @@ directly while the window runs.
     bias, box (the meander's copper area: along,
     across, corners, bounds; clearance not included: check neighbours
     against bounds + clearance before turning a meander on),
+  - rounded corners (off by default; model/corners.py): `edit
+    objects=[["pt", key, i]] corner=true` (the Project's `corner_radius`) /
+    a radius in mm / false; `round_meander_joints` (every point where a
+    meander meets the next segment, on the selected nets or all lines);
+    `pref name=corner_radius value=`; `routes` gives a rounded point's
+    `corner` (radius, applied: what fits, arc [start, mid, end] as KiCad
+    stores an arc, status: why not drawn), and with `drawn=true` each
+    segment's polyline as drawn (meander, arc halves): what to export;
   - `branch line= trunk= x= y=` (line, a key, becomes a branch of trunk
     at J, a trunk point; they share a pad), `unbranch line=`,
     `branch_overlaps` (all lines that run from a pad over another line's
@@ -151,7 +161,7 @@ directly while the window runs.
 - `set_route` traps:
   - `points` are the points between the pads only; in `routes` point 0 is
     pad a, so route point i is `points[i - 1]`;
-  - `layers` / `widths` / `tunes` (per segment) and `vias` (per point, pads
+  - `layers` / `widths` / `tunes` (per segment) and `vias` / `corners` (per point, pads
     included): left out (or null), each is kept while the number of points
     stays; given, it must be the whole list: a short list leaves the rest
     empty, so other segments lose their meanders / widths. Build it from

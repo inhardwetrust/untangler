@@ -51,6 +51,8 @@ class Line:
                                                  # pair meander's link id ("PM1"); see model/tuning.py
     vias: list = field(default_factory=list)     # per point of points(): a via class or "" (Default); kept
                                                  # whether or not the point is a via now
+    corners: list = field(default_factory=list)  # per point of points(): a rounded corner's radius, mm (0 / "":
+                                                 # square); see model/corners.py
     a_layers: tuple = ()     # the copper layers of pad a / pad b
     b_layers: tuple = ()
     branch: tuple = ()       # a branch line: (trunk key, J's index in points(), shared end "a" / "b")
@@ -86,6 +88,12 @@ class Line:
         n = len(self.mid) + 2
         out = [str(x or "") for x in self.vias[:n]]
         return out + [""] * (n - len(out))
+
+    def pt_corners(self):
+        """One entry per point of points(): the corner radius in mm (0.0 = square)."""
+        n = len(self.mid) + 2
+        out = [max(0.0, float(x)) if x else 0.0 for x in self.corners[:n]]
+        return out + [0.0] * (n - len(out))
 
     def point_kinds(self):
         """Per point of points(): "pad" / "pad via" at the ends, "point" / "via" between."""
@@ -170,17 +178,19 @@ def connection_lines(board, refs, nets=None, paths=None):
             line = Line(net, nc, a.x, a.y, b.x, b.y, f"{a.ref}.{a.number}", f"{b.ref}.{b.number}",
                         a_layers=tuple(a.layers), b_layers=tuple(b.layers))
             if paths and line.key in paths:
-                start, pts, lay, wid, vs, tn = (tuple(paths[line.key]) + ([], [], [], []))[:6]
+                start, pts, lay, wid, vs, tn, cr = (tuple(paths[line.key]) + ([], [], [], [], []))[:7]
                 fwd = start == line.a
                 line.mid = [tuple(p) for p in (pts if fwd else reversed(pts))]
                 line.layers = list(lay if fwd else reversed(lay))
                 line.widths = list(wid if fwd else reversed(wid))
                 line.vias = list(vs if fwd else reversed(vs))
                 line.tunes = list(tn if fwd else reversed(tn))
+                line.corners = list(cr if fwd else reversed(cr))
             line.layers = line.seg_layers()
             line.tunes = line.seg_tunes()
             line.widths = line.seg_widths()
             line.vias = line.pt_vias()
+            line.corners = line.pt_corners()
             lines.append(line)
     return lines
 

@@ -33,7 +33,7 @@ from PySide6.QtMultimedia import QSoundEffect
 from PySide6.QtNetwork import QHostAddress, QTcpServer
 
 from app_settings import settings_path
-from model.session import VIA_PARAMS, tune_error, tune_norm
+from model.session import CORNER_RADIUS_MAX, VIA_PARAMS, corner_norm, tune_error, tune_norm
 from model.tuning import params, single_entry
 
 MAX_LINE = 1 << 20
@@ -226,10 +226,11 @@ def _r(v):
     return round(float(v), 4)
 
 
-def _line_info(window, l):
-    """A line in full: its points (kind, via class and size) and segments (layer, width, meander, length)."""
+def _line_info(window, l, drawn=False):
+    """A line in full: its points (kind, via class and size, a rounded corner's arc) and segments (layer,
+    width, meander, length; drawn: also the polyline as drawn)."""
     v, pts, kinds = window.view, l.points(), l.point_kinds()
-    layers, widths, vias = l.seg_layers(), l.seg_widths(), l.pt_vias()
+    layers, widths, vias, corners = l.seg_layers(), l.seg_widths(), l.pt_vias(), l.pt_corners()
     segs, total, straight = [], 0.0, 0.0
     for s in range(len(layers)):
         L, real, sh = window.seg_length(l, s)
@@ -249,12 +250,21 @@ def _line_info(window, l):
         segs.append({"index": s, "layer": layers[s], "width_class": widths[s],
                      "width_mm": _r(v.seg_width(l.net, widths[s])), "length": _r(real), "straight": _r(L),
                      "tune": tune})
+        if drawn:                           # the copper's polyline as drawn: meander, rounded ends
+            cut = v.drawn.get((l.key, s))
+            segs[-1]["drawn"] = [[_r(x), _r(y)] for x, y in (cut or (sh.pts if sh and sh.meander else
+                                                                       [pts[s], pts[s + 1]]))]
     points = []
     for i, ((x, y), kind) in enumerate(zip(pts, kinds)):
         p = {"index": i, "xy": [_r(x), _r(y)], "kind": kind, "via_class": vias[i] if i < len(vias) else ""}
         if kind.endswith("via"):
             d, h, cl = v.via_params(p["via_class"]) if v.via_params else (0, 0, 0)
             p["via"] = {"diameter": d, "drill": h, "clearance": cl}
+        if corners[i]:                      # a rounded corner: its arc as KiCad stores one (start, mid, end)
+            f = v.corner_info.get((l.key, i)) or {}
+            p["corner"] = {"radius": corners[i], "applied": _r(f.get("applied", 0.0)),
+                           "arc": [[_r(x), _r(y)] for x, y in f["arc"]] if f.get("arc") else None,
+                           "status": f.get("status", "")}
         points.append(p)
     br = None
     if l.branch:
@@ -267,10 +277,12 @@ def _line_info(window, l):
             "length": _r(total), "straight": _r(straight), "points": points, "segments": segs}
 
 
-def routes(window, net=None, netclass=None, key=None):
+def routes(window, net=None, netclass=None, key=None, drawn=False):
     """The lines in full (optionally one net / netclass / line key): points (0 = pad a, last = pad b; kind,
-    via class and size) and segments (layer, width class and mm, length, meander and what it adds)."""
-    return [_line_info(window, l) for l in window.lines
+    via class and size; a rounded corner: radius, applied, arc [start, mid, end], status) and segments
+    (layer, width class and mm, length, meander and what it adds; drawn=true: each segment's polyline as
+    drawn, meander and the halves of rounded corners included)."""
+    return [_line_info(window, l, drawn) for l in window.lines
             if not (net and l.net != net) and not (netclass and l.netclass != netclass) and not (key and l.key != key)]
 
 
@@ -297,6 +309,7 @@ def state(window):
             "via_default": dict(zip(VIA_PARAMS, s.via_default)),
             "tune_default": dict(zip(("amplitude", "spacing", "corner"), s.tune_default)),
             "dp_tolerance": s.dp_tolerance,
+            "corner_radius": s.corner_radius,
             "width_classes": {"Default": s.track_width, **s.width_classes},     # Default: the Project's
             "via_classes": {"Default": dict(zip(VIA_PARAMS, s.via_default)),
                             **{n: dict(zip(VIA_PARAMS, p)) for n, p in s.via_classes.items()}},
@@ -396,13 +409,14 @@ def select(window, nets=None, objects=None):
     return selection(window)
 
 
-def set_route(window, a, b, points, layers=None, widths=None, vias=None, tunes=None):
+def set_route(window, a, b, points, layers=None, widths=None, vias=None, tunes=None, corners=None):
     """A line's whole route, listed from pad a: points [[x, y], ...] between the pads; per segment
     (len(points) + 1) layers, width classes ("" = the net's), tunes (null, [amplitude, spacing, corner
     (, off (, bias % (, orthogonal)))], or a pair meander's link id such as "PM1", as `routes` gives it:
     the segment stays that pair's half). A branch line: only its part after J is taken (its part
     from the shared pad to J is its trunk's: `routes` branch);
-    per point incl. the pads (len(points) + 2) via classes. Left out: kept while the count fits."""
+    per point incl. the pads (len(points) + 2) via classes and corner radii (mm, 0 = square; the pads'
+    are ignored). Left out: kept while the count fits."""
     _busy(window)
     key = "|".join(sorted((a, b)))
     _line(window, key)
@@ -424,7 +438,11 @@ def set_route(window, a, b, points, layers=None, widths=None, vias=None, tunes=N
         if bad:
             raise CommandError(f"unknown pair meander links {bad} (known: {sorted(links)})")
         tunes = [t if isinstance(t, str) else tuple(t) if t else None for t in tunes]
-    window.change_paths([(a, b, pts, list(layers), widths, vias, tunes)])
+    if corners is not None:
+        if len(corners) != n + 1:
+            raise CommandError(f"corners: {len(corners)} for {n + 1} points (the pads included)")
+        corners = [0.0, *[corner_norm(c) for c in corners[1:-1]], 0.0]
+    window.change_paths([(a, b, pts, list(layers), widths, vias, tunes, corners)])
     return _line_info(window, _line(window, key))
 
 
@@ -457,7 +475,7 @@ def branch_overlaps(window):
 
 
 def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=None, paired=None,
-         x=None, y=None, pair_mode=None, orientation=None):
+         x=None, y=None, pair_mode=None, orientation=None, corner=None):
     """Set properties of objects ([kind, key, index]) in one undo step. Segments: layer ("" none), width
     (a width class, "" = the net's), paired (true: the two given segments, one of each net of a diff
     pair, become a pair: aligned, they move together in the view, their own meanders go; false:
@@ -468,13 +486,16 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=
     first leg's side; left out: kept), tune_off (true: suppressed, drawn straight; false: shown),
     orientation ("along": along the segment; "orthogonal": along the horizontal or the vertical, the
     larger of |dx|, |dy|; does not fit while the ends are farther apart across than the amplitude).
-    Points: via (a via class, "" Default), x / y (not the pads). paired, tune true / false / "pair" and
+    Points: via (a via class, "" Default), x / y (not the pads), corner (true: rounded with the Project's
+    corner_radius; a number: that radius, mm; false / 0: square; not the pads). paired, tune true / false / "pair" and
     tune_off are steps of their own. A point of a pair moved here does not take its twin along: use
     set_route for both lines."""
     _busy(window)
     s = window.session
     if width is not None and width not in s.width_class_names() and width != "":
         raise CommandError(f"no width class {width!r}: {s.width_class_names()}")
+    if corner is not None and not isinstance(corner, bool) and not 0 <= float(corner) <= CORNER_RADIUS_MAX:
+        raise CommandError(f"corner: true / false or a radius 0..{CORNER_RADIUS_MAX} mm")
     if via is not None and via != "" and via not in s.via_class_names():
         raise CommandError(f"no via class {via!r}: {s.via_class_names()}")
     if layer is not None and layer not in set(state(window)["copper_layers"]) | {""}:
@@ -512,7 +533,8 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=
     work = {}
     for kind, key, i in _objs(window, objects):
         l = _line(window, key)
-        w = work.setdefault(key, [l, list(l.mid), l.seg_layers(), l.seg_widths(), l.pt_vias(), l.seg_tunes()])
+        w = work.setdefault(key, [l, list(l.mid), l.seg_layers(), l.seg_widths(), l.pt_vias(), l.seg_tunes(),
+                                  l.pt_corners()])
         if kind == "seg" and 0 <= i <= len(l.mid):
             if layer is not None:
                 w[2][i] = layer
@@ -529,14 +551,16 @@ def edit(window, objects, layer=None, width=None, via=None, tune=None, tune_off=
         elif kind == "pt" and 0 <= i <= len(l.mid) + 1:
             if via is not None:
                 w[4][i] = via
+            if corner is not None and 1 <= i <= len(l.mid):
+                w[6][i] = s.corner_radius if corner is True else 0.0 if corner is False else corner_norm(corner)
             if (x is not None or y is not None) and 1 <= i <= len(l.mid):
                 px, py = w[1][i - 1]
                 w[1][i - 1] = (float(x) if x is not None else px, float(y) if y is not None else py)
         else:
             raise CommandError(f"no {kind} {i} on {key}")
-    edits = [(l.a, l.b, mid, lay, wid, vs, tn) for l, mid, lay, wid, vs, tn in work.values()
+    edits = [(l.a, l.b, mid, lay, wid, vs, tn, cr) for l, mid, lay, wid, vs, tn, cr in work.values()
              if mid != list(l.mid) or lay != l.seg_layers() or wid != l.seg_widths() or vs != l.pt_vias()
-             or tn != l.seg_tunes()]
+             or tn != l.seg_tunes() or cr != l.pt_corners()]
     if edits or (table is not None and table != s.pair_tunes):
         window.change_paths(edits, pair_tunes=table)
     return [_line_info(window, _line(window, k)) for k in work]
@@ -672,10 +696,21 @@ def beep(window, text=""):
 
 def pref(window, name, value):
     """A Project setting: track_width, via_diameter / via_drill / via_clearance, dp_tolerance,
-    tune_amplitude / tune_spacing / tune_corner."""
+    tune_amplitude / tune_spacing / tune_corner, corner_radius (a corner rounded gets it)."""
     _busy(window)
     window.set_pref(name, value)
     return state(window)
+
+
+def round_meander_joints(window):
+    """Edit > Round meander joints: every point where a single meander meets the next segment (no via,
+    no pair, not rounded yet) gets the Project's corner_radius; the picked nets' (select first), else all
+    lines'. One undo step. Returns the rounded points [key, index]."""
+    _busy(window)
+    before = {(l.key, i) for l in window.lines for i, r in enumerate(l.pt_corners()) if r}
+    window.round_meander_joints()
+    return sorted([l.key, i] for l in window.lines for i, r in enumerate(l.pt_corners())
+                  if r and (l.key, i) not in before)
 
 
 def undo(window):
@@ -722,6 +757,7 @@ COMMANDS = {
     "unbranch": (unbranch, True),
     "branch_overlaps": (branch_overlaps, True),
     "edit": (edit, True),
+    "round_meander_joints": (round_meander_joints, True),
     "net_width_class": (net_width_class, True),
     "add_nets": (add_nets, True),
     "move_nets": (move_nets, True),

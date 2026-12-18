@@ -33,8 +33,11 @@ from kicad.live import LiveError, load_live, open_board_for
 from kicad.schematic import Schematic, SchematicError
 from kicad.pcbfile import load_pcb
 from model.connections import connection_lines, crossing_pairs, crossing_table
+from model.corners import apply_corners, corner_reason
+from model.meander import polyline_length
 from model.tuning import TUNE_KEYS, align, has_meander, link_norm, members, params, resolve, single_entry
-from model.session import DEFAULT_CLASS, TRACK_WIDTH_MIN, VIA_PARAMS, SandboxItem, Session, tune_error, tune_norm
+from model.session import (CORNER_RADIUS_MAX, DEFAULT_CLASS, TRACK_WIDTH_MIN, VIA_PARAMS, SandboxItem, Session,
+                           corner_norm, tune_error, tune_norm)
 from model.swaps import apply_swaps, final_nets, rekey_branches, rekey_paths
 from view.sandbox_view import LINE_DEFAULT, SandboxView
 from model.board import natural_key
@@ -234,6 +237,9 @@ class MainWindow(QMainWindow):
         self.act_undo = e.addAction("&Undo", self.undo, QKeySequence.Undo)
         self.act_redo = e.addAction("&Redo", self.redo, QKeySequence.Redo)
         e.addSeparator()
+        e.addAction("Round meander joints", self.round_meander_joints).setToolTip(
+            "every point where a meander meets the next segment (a single line's, not a via) gets the Project's\n"
+            "corner radius, unless it is rounded already; the picked nets only, else all the lines")
         e.addAction("Branch overlapping lines (J)", self.branch_overlaps).setToolTip(
             "every line that runs from a pad back along another line of its net becomes that line's branch:\n"
             "the shared part is the trunk's only (J: where they part)")
@@ -477,14 +483,14 @@ class MainWindow(QMainWindow):
         elif nets:
             self.statusBar().showMessage(f"{len(nets)} nets selected")
 
-    def change_path(self, a, b, points, layers=None, widths=None, vias=None, tunes=None):
+    def change_path(self, a, b, points, layers=None, widths=None, vias=None, tunes=None, corners=None):
         """A line's points edited in the view (one undo step)."""
-        self.change_paths([(a, b, points, layers, widths, vias, tunes)])
+        self.change_paths([(a, b, points, layers, widths, vias, tunes, corners)])
 
     def change_paths(self, edits, pair_tunes=None):
         """Several lines' points / segment layers / width classes at once: one undo step.
-        edits: [(a, b, points, layers[, widths[, vias]])]; without widths / vias (or None) a line keeps
-        its segment widths / point vias while its number of points stays, else they go."""
+        edits: [(a, b, points, layers[, widths[, vias[, tunes[, corners]]]])]; without widths / vias / tunes /
+        corners (or None) a line keeps them while its number of points stays, else they go."""
         self.undo_stack.append(self._snap())
         self.redo_stack.clear()
         had = dict(self.session.branches)
@@ -495,6 +501,7 @@ class MainWindow(QMainWindow):
             widths = e[4] if len(e) > 4 else None
             vias = e[5] if len(e) > 5 else None
             tunes = e[6] if len(e) > 6 else None
+            corners = e[7] if len(e) > 7 else None
             if tunes is None:
                 old = self.session.path_tunes(a, b)
                 tunes = old if len(old) == len(points) + 1 else []
@@ -504,7 +511,10 @@ class MainWindow(QMainWindow):
             if vias is None:
                 old = self.session.path_vias(a, b)
                 vias = old if len(old) == len(points) + 2 else []
-            self.session.set_path(a, b, points, layers, widths, vias, tunes)
+            if corners is None:
+                old = self.session.path_corners(a, b)
+                corners = old if len(old) == len(points) + 2 else []
+            self.session.set_path(a, b, points, layers, widths, vias, tunes, corners)
         lost = sorted(set(had) - set(self.session.branches))
         self._paths_changed()
         if lost:
@@ -613,7 +623,11 @@ class MainWindow(QMainWindow):
              Field("via", "Via", "choice", [l.pt_vias()[i] for _, l, i in objs], self.via_choices()),
              Field("via_now", "Via here", values=["yes" if l.point_kinds()[i].endswith("via")
                                                   else "no (no layer change; the class is kept)"
-                                                  for _, l, i in objs])] + self._net_route_fields(objs))
+                                                  for _, l, i in objs]),
+             Field("corner", "Corner radius, mm", "float", [l.pt_corners()[i] for _, l, i in objs], editable=free,
+                   step=0.01, lo=0.0, hi=CORNER_RADIUS_MAX),
+             Field("corner_now", "Corner", values=[self.corner_text(l, i) for _, l, i in objs])] +
+            self._net_route_fields(objs))
 
     def layer_choices(self, current=()):
         """[(value, text)] for a segment's layer: (none), the Work layers, and any current one not among them."""
@@ -718,6 +732,19 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, value=value: self.edit_property("via", value))
         menu.addSeparator()
         menu.addAction("Edit via classes...", lambda: self.top_tabs.setCurrentWidget(self.defines))
+        inner = [(l, j) for l, j in objs if 0 < j <= len(l.mid)]
+        if inner:
+            menu.addSection("Corner")
+            rounded = sum(1 for l, j in inner if l.pt_corners()[j])
+            r = self.session.corner_radius
+            a = menu.addAction(f"Round (r {r:g} mm, Project)" if rounded < len(inner) else "Rounded",
+                               lambda: self.edit_property("corner", "on"))
+            a.setCheckable(True); a.setChecked(rounded == len(inner))
+            if rounded == len(inner):
+                a.setEnabled(False)
+            a.setToolTip("an arc tangent to both pieces; the radius is then edited in Properties")
+            sq = menu.addAction("Square", lambda: self.edit_property("corner", "off"))
+            sq.setCheckable(True); sq.setChecked(rounded == 0); sq.setEnabled(rounded > 0)
         if len(objs) == 1 and 0 < objs[0][1] <= len(objs[0][0].mid):
             self._branch_menu(menu, *objs[0])
         return menu
@@ -882,7 +909,7 @@ class MainWindow(QMainWindow):
         lay.setToolTip("every segment of the net without a layer; the points stay")
         clear = menu.addAction(f"Clear net {net}", lambda: self.clear_net(net))
         clear.setEnabled(any(x.mid or any(x.seg_layers()) or any(x.seg_widths()) or any(x.pt_vias())
-                             or any(x.seg_tunes()) for x in mine))
+                             or any(x.seg_tunes()) or any(x.pt_corners()) for x in mine))
         clear.setToolTip("all its lines straight again: no points, no layers, no segment widths (as KiCad gives them)")
 
     def clear_net_layers(self, net):
@@ -894,15 +921,16 @@ class MainWindow(QMainWindow):
 
     def clear_net(self, net):
         """Every line of `net` back to KiCad's straight connection: no points, no layers (one undo step)."""
-        edits = [(x.a, x.b, [], [], [], [], []) for x in self.lines
+        edits = [(x.a, x.b, [], [], [], [], [], []) for x in self.lines
                  if x.net == net and (x.mid or any(x.seg_layers()) or any(x.seg_widths()) or any(x.pt_vias())
-                                      or any(x.seg_tunes()))]
+                                      or any(x.seg_tunes()) or any(x.pt_corners()))]
         links = {t for x in self.lines if x.net == net for t in x.seg_tunes() if isinstance(t, str)}
         table = {k: v for k, v in self.session.pair_tunes.items() if k not in links}
         for x in self.lines:                # the other halves of its pair meanders lose them
             if x.net != net and any(t in links for t in x.seg_tunes() if isinstance(t, str)):
                 edits.append((x.a, x.b, list(x.mid), x.seg_layers(), x.seg_widths(), x.pt_vias(),
-                              [None if isinstance(t, str) and t in links else t for t in x.seg_tunes()]))
+                              [None if isinstance(t, str) and t in links else t for t in x.seg_tunes()],
+                              x.pt_corners()))
         if edits:
             self.change_paths(edits, pair_tunes=table)        # picked objects that no longer exist drop out of the selection
             self.statusBar().showMessage(f"{net}: {len(edits)} line{'s' if len(edits) > 1 else ''} straight again")
@@ -1073,11 +1101,14 @@ class MainWindow(QMainWindow):
             return
         if name in ("tune", "paired") or name in TUNE_KEYS:
             return self.edit_tunes([(l, i) for k, l, i in objs if k == "seg"], name, value)
-        work = {}                                   # line key -> [line, mid, layers, widths, vias, tunes]
+        work = {}                                   # line key -> [line, mid, layers, widths, vias, tunes, corners]
         for kind, l, i in objs:
-            w = work.setdefault(l.key, [l, list(l.mid), l.seg_layers(), l.seg_widths(), l.pt_vias(), l.seg_tunes()])
+            w = work.setdefault(l.key, [l, list(l.mid), l.seg_layers(), l.seg_widths(), l.pt_vias(), l.seg_tunes(),
+                                        l.pt_corners()])
             if kind == "pt" and name == "via":
                 w[4][i] = value or ""
+            if kind == "pt" and name == "corner" and 1 <= i <= len(l.mid):
+                w[6][i] = self.session.corner_radius if value == "on" else corner_norm(value) if value != "off" else 0.0
             if kind == "seg" and name == "layer":
                 w[2][i] = value or ""
             elif kind == "seg" and name == "seg_width":
@@ -1085,11 +1116,46 @@ class MainWindow(QMainWindow):
             elif kind == "pt" and name in ("x", "y") and 1 <= i <= len(l.mid):
                 x, y = w[1][i - 1]
                 w[1][i - 1] = (float(value), y) if name == "x" else (x, float(value))
-        edits = [(l.a, l.b, mid, lay, wid, vs, tn) for l, mid, lay, wid, vs, tn in work.values()
+        edits = [(l.a, l.b, mid, lay, wid, vs, tn, cr) for l, mid, lay, wid, vs, tn, cr in work.values()
                  if mid != list(l.mid) or lay != l.seg_layers() or wid != l.seg_widths() or vs != l.pt_vias()
-                 or tn != l.seg_tunes()]
+                 or tn != l.seg_tunes() or cr != l.pt_corners()]
         if edits:
             self.change_paths(edits)
+
+    # ---- rounded corners (model/corners.py) ----
+    def corner_text(self, l, i):
+        """Point i of line l's corner in words, for Properties."""
+        r = l.pt_corners()[i]
+        if not r:
+            return "square"
+        f = self.view.corner_info.get((l.key, i)) or {}
+        if not f.get("arc"):
+            return f"r {r:g} mm, not drawn: {f.get('status') or corner_reason(l, i) or 'derived (the trunk)'}"
+        if f.get("status"):
+            return f"r {f['applied']:.3f} mm of {r:g} ({f['status']})"
+        return f"rounded, r {r:g} mm"
+
+    def round_meander_joints(self):
+        """Every point where a single meander meets the next segment (no via, no pair, not rounded yet)
+        gets the Project's corner radius: the picked nets', else all lines' (one undo step)."""
+        nets = set(self.view.selected)
+        edits, n = [], 0
+        for l in self.lines:
+            if nets and l.net not in nets:
+                continue
+            tunes, cr = l.seg_tunes(), l.pt_corners()
+            for i in range(1, len(l.mid) + 1):
+                tuned = [t for t in (tunes[i - 1], tunes[i]) if t and not isinstance(t, str)]
+                if tuned and not cr[i] and not corner_reason(l, i) and i not in l.derived_points():
+                    cr[i] = self.session.corner_radius
+                    n += 1
+            if cr != l.pt_corners():
+                edits.append((l.a, l.b, list(l.mid), l.seg_layers(), l.seg_widths(), l.pt_vias(), l.seg_tunes(), cr))
+        if edits:
+            self.change_paths(edits)
+        where = "the picked nets" if nets else "all lines"
+        self.statusBar().showMessage(f"meander joints rounded: {n} on {len(edits)} lines ({where}), "
+                                     f"r {self.session.corner_radius} mm" if n else f"no meander joint to round ({where})")
 
     def edit_tunes(self, segs, name, value):
         """Pairs and meanders of segments [(line, index)] in one undo step:
@@ -1175,8 +1241,8 @@ class MainWindow(QMainWindow):
         by_key = {l.key: l for l in self.lines}
         for key in mids:
             get(by_key[key])
-        edits = [(l.a, l.b, mids.get(l.key, list(l.mid)), l.seg_layers(), l.seg_widths(), l.pt_vias(), tn)
-                 for l, tn in work.values() if tn != l.seg_tunes() or l.key in mids]
+        edits = [(l.a, l.b, mids.get(l.key, list(l.mid)), l.seg_layers(), l.seg_widths(), l.pt_vias(), tn,
+                  l.pt_corners()) for l, tn in work.values() if tn != l.seg_tunes() or l.key in mids]
         if edits or table != self.session.pair_tunes:
             self.change_paths(edits, pair_tunes=table)
 
@@ -1210,7 +1276,7 @@ class MainWindow(QMainWindow):
             for l in self.lines:
                 if l.key in mids:
                     self.session.set_path(l.a, l.b, mids[l.key], l.seg_layers(), l.seg_widths(), l.pt_vias(),
-                                          l.seg_tunes())
+                                          l.seg_tunes(), l.pt_corners())
             self._paths_changed()
 
     def _paths_changed(self):
@@ -1505,6 +1571,7 @@ class MainWindow(QMainWindow):
         # one set of shapes, the view's: what is drawn is what is measured (set_lines / build redo it)
         self.view.shapes = resolve(self.lines, ses.pair_tunes, self._dp_list(), ses.dp_tolerance,
                                    self.view.seg_width)
+        self.view.drawn, self.view.corner_info = apply_corners(self.lines, self.view.shapes)
         return all_lines
 
     @property
@@ -1516,11 +1583,13 @@ class MainWindow(QMainWindow):
         return [(p, n, gap) for _, p, n, gap in self.session.diff_pairs if p and n]
 
     def seg_length(self, l, i):
-        """(straight, as drawn, Shape or None) of segment i of line l (mm)."""
+        """(straight, as drawn, Shape or None) of segment i of line l (mm); as drawn: meanders and rounded
+        corners included."""
         x0, y0, x1, y1 = l.segments()[i]
         L = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
         sh = self.shapes.get((l.key, i))
-        return L, L + (sh.added if sh else 0.0), sh
+        cut = self.view.drawn.get((l.key, i))
+        return L, polyline_length(cut) if cut else L + (sh.added if sh else 0.0), sh
 
     def refresh_lines(self):
         """Only the lines and the numbers (a path edit): pads and copper stay."""
@@ -1609,6 +1678,14 @@ class MainWindow(QMainWindow):
         elif name == "dp_tolerance":
             self.session.dp_tolerance = float(value)
             return self._pairs_changed(f"diff pair tolerance {value} mm")
+        elif name == "corner_radius":
+            if 0 < float(value) <= CORNER_RADIUS_MAX:
+                self.session.corner_radius = round(float(value), 4)
+            err = self.session.save()
+            self.prefs.set_values(self.session)
+            self.statusBar().showMessage(f"session not saved: {err}" if err else
+                                         f"a corner rounded gets {self.session.corner_radius} mm")
+            return
         self._widths_changed(f"{name} = {value}")
 
     # ---- diff pairs (Diff pairs tab) ----
