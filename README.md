@@ -178,7 +178,9 @@ be stored twice, and editing one line would split them into a loop.
 
 ![Numbers](docs/img/numbers.png)
 
-### Working with an AI assistant (control channel)
+### Control channel: an AI assistant in the window
+
+How to use it day to day: [How to work with an AI assistant](#how-to-work-with-an-ai-assistant).
 
 You and the assistant work in the same window on the same data. There is no
 second copy to merge.
@@ -206,6 +208,37 @@ second copy to merge.
 - **Client:** `tools/ui.py` is a small command-line client
   (`ui.py describe` lists every command). How an assistant should use them:
   `CLAUDE.md`.
+
+## How to work with an AI assistant
+
+**The idea:** the assistant works in your window, on the same session, in
+front of you. You describe the task in words; it reads the routes in numbers,
+edits them, and you watch the lines move. Whatever it does is one Ctrl+Z
+away.
+
+**Nothing to install or connect.** Any assistant that can read files and run
+commands on your machine will do (Claude Code, for example). Tell it in plain
+words: "read the documentation in `<path to untangler>`" — `README.md` and
+`CLAUDE.md` there tell it how to find the open window and talk to it.
+
+**The workflow:**
+
+1. Open your project in the untangler and turn on **Claude edits** in the
+   toolbar.
+2. Talk to the assistant wherever you usually do: a terminal, an IDE, any
+   chat it runs in. Describe the task: "straighten DQ5 and keep it within
+   3.5 mm of DQS0", "here" (what you selected) included.
+3. Alt+Tab to the untangler window and watch it work: the lines change, the
+   status bar says "Claude: …".
+4. When it has finished, it rings a soft **ding**. Go back to the chat, read
+   its report, and go on: correct it, undo, give the next task.
+
+You can edit in the window yourself in between. A request that comes while
+you drag is refused, and the assistant tries again.
+
+**Not decided yet:** whether to build a chat panel into the untangler
+itself. It would save the switching, but it is not clear yet how to make it
+convenient, so for now the chat stays wherever your assistant lives.
 
 ## Not yet
 
