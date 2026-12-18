@@ -347,7 +347,7 @@ class SandboxView(QGraphicsView):
             t = QGraphicsSimpleTextItem(text)
             t.setFont(_TEXT_FONT); t.setBrush(color); t.setZValue(Z_PAD_TEXT)
             br = t.boundingRect()
-            if br.isEmpty():
+            if br.isEmpty():                    # no text (a mounting pad with no number): nothing to fit
                 continue
             sc = min(h * frac / br.height(), w * 0.86 / br.width())
             t.setScale(sc)
