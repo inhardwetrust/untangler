@@ -499,7 +499,8 @@ everything in numbers (state, routes point by point and segment by
 segment, the user's selection as "here", net stats, pads, KiCad's copper
 in a box, crossings, screenshots) and, while the toolbar's "Claude edits"
 is on (saved in ui.json, off by default), edits through the same functions
-the mouse uses: each request one undo step, saved to session.toml, shown in
+the mouse uses: each request one undo step (Nets folders, as in the panel,
+are none), saved to session.toml, shown in
 the status bar ("Claude: edit objects=..."). A request while the user drags
 a point or a segment is refused ("busy"), to be retried. The commands and
 their arguments: view/control.py (`ui.py describe`); how to use them:

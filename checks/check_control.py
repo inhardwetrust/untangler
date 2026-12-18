@@ -99,6 +99,19 @@ r = ask("edit", objects=[["seg", key, 1]], tune=True)
 check(not r["ok"] and "busy" in r["error"], "refused while the user drags")
 w.view._drag = None
 
+# Nets subfolders: created on the fly, nets moved (and brought in), unknown nets refused, deleted
+r = ask("move_nets", nets=["/DDR3_DQ8", "/DDR3_DQ10"], folder="Byte 1")
+check(r["ok"] and r["result"]["Byte 1"] == ["/DDR3_DQ8", "/DDR3_DQ10"] and r["result"][""] == ["/DDR3_DQ9"]
+      and w.session.folder_names() == ["Byte 1"], f"move_nets: folder made, nets in {r.get('result')}")
+check(w.netpick.keys("Byte 1") == ["/DDR3_DQ8", "/DDR3_DQ10"], "the Nets panel shows the folder")
+r = ask("move_nets", nets=["/DDR3_DQ10"], folder="")
+check(r["ok"] and r["result"]["Byte 1"] == ["/DDR3_DQ8"] and "/DDR3_DQ10" in r["result"][""], "move_nets back to the Sandbox")
+r = ask("move_nets", nets=["/NO_SUCH_NET"], folder="Byte 1")
+check(not r["ok"] and "no such nets" in r["error"] and not w.session.net_folder.has("/NO_SUCH_NET"), "unknown net refused")
+r = ask("delete_net_folder", name="Byte 1")
+check(r["ok"] and w.session.folder_names() == [] and "/DDR3_DQ8" in r["result"][""], "delete_net_folder: nets stay")
+check(not ask("delete_net_folder", name="Byte 1")["ok"], "deleting a missing folder refused")
+
 # pads / copper
 p = ask("pads", net="/DDR3_DQ8")["result"]
 check(len(p) == 2 and {x["ref"] for x in p} == {"U1", "U6"}, "pads of a net")

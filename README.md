@@ -181,9 +181,9 @@ be stored twice, and editing one line would split them into a loop.
   `%APPDATA%\untangler\control.json`). An assistant such as Claude Code can:
   - read it: routes, lengths, copper, pads, screenshots;
   - edit it while the toolbar's **Claude edits** is on: set a route, a layer, a
-    meander, branch lines.
-- **Safety:** every edit is one undo step, and edits are refused while you
-  drag.
+    meander, branch lines, sort nets into the Nets folders.
+- **Safety:** every edit of the routes is one undo step (folders, as in the
+  Nets panel, are not), and edits are refused while you drag.
 - **Client:** `tools/ui.py` is a small command-line client. The commands are
   listed in `CLAUDE.md`.
 

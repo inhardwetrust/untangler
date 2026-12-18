@@ -553,6 +553,42 @@ def add_nets(window, names):
     return [i.ref for i in window.session.nets]
 
 
+def move_nets(window, nets, folder):
+    """Put nets into a Nets subfolder ("" = the Sandbox itself); a new folder name is created,
+    nets not in the sandbox yet are brought in. Folders are not undo steps (as in the Nets panel)."""
+    _busy(window)
+    nets, folder = list(nets), folder.strip()
+    s = window.session
+    fps = window.board.footprints if window.board else {}
+    known = {p.net for f in fps.values() for p in f.pads} | {n.ref for n in s.nets}
+    unknown = [n for n in nets if n not in known]
+    if unknown:
+        raise CommandError(f"no such nets: {unknown}")
+    if folder and folder not in s.folder_names():
+        err = s.add_net_folder(folder)
+        if err:
+            raise CommandError(f"no folder: {err}")
+    s.net_folder.add(nets, folder)
+    s.net_folder.move(nets, folder)
+    window._changed()
+    return _folders(window)
+
+
+def delete_net_folder(window, name):
+    """Delete a Nets subfolder; its nets stay in the Sandbox itself."""
+    _busy(window)
+    if name not in window.session.folder_names():
+        raise CommandError(f"no folder {name!r}")
+    window.delete_folder(name)
+    return _folders(window)
+
+
+def _folders(window):
+    s = window.session
+    return {f.ref: [n.ref for n in s.nets if n.folder == f.ref] for f in s.net_folders} | \
+        {"": [n.ref for n in s.nets if not n.folder]}
+
+
 def pref(window, name, value):
     """A Project setting: track_width, via_diameter / via_drill / via_clearance, dp_tolerance,
     tune_amplitude / tune_spacing / tune_corner."""
@@ -605,6 +641,8 @@ COMMANDS = {
     "edit": (edit, True),
     "net_width_class": (net_width_class, True),
     "add_nets": (add_nets, True),
+    "move_nets": (move_nets, True),
+    "delete_net_folder": (delete_net_folder, True),
     "pref": (pref, True),
     "undo": (undo, True),
     "redo": (redo, True),

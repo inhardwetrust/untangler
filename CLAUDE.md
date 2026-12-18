@@ -132,6 +132,9 @@ directly while the window runs.
     points); `routes` gives a line's `branch` (trunk, j, at, shared_pad,
     along: the segments that are the trunk's) and a trunk's `junctions`;
   - `net_width_class nets= name=`, `add_nets names=`, `pref name= value=`,
+  - `move_nets nets= folder=` (into a Nets subfolder, made if new; "" = the
+    Sandbox itself; nets not in the sandbox are brought in),
+    `delete_net_folder name=` (its nets stay); folders are no undo step,
     `undo`, `redo`.
 - After an edit: read the numbers back (`routes` / `net`), then a
   `screenshot` to look; tell the user what changed (they can Ctrl+Z it).
