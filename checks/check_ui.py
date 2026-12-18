@@ -73,6 +73,12 @@ try:
 except ZeroDivisionError:
     ok = False
 check(ok, "a pad with no number: no text, no crash")
+# the board outline (Edge.Cuts): read from the file, drawn as thin unpickable paths under the copper
+outl = [it for it in v_.scene().items() if it.data(0) == "outline"]
+ob = outl[0].sceneBoundingRect() if outl else None
+check(w.board.outline and len(outl) == len(w.board.outline) and outl[0].zValue() < 1
+      and ob.width() > 20 and not outl[0].acceptedMouseButtons(),
+      f"board outline: {len(w.board.outline)} shapes, drawn {len(outl)}")
 w.act_pad_text.setChecked(False); app.processEvents()
 check(not any(t.isVisible() for t, *_ in v_.pad_texts), "Pad text off: all hidden")
 # left column sections: fold / open; the room goes to the others and comes back

@@ -13,7 +13,8 @@ import math
 import os
 import re
 
-from model.board import Board, Footprint, Layer, NetClass, Pad, Track, Via, arc_points, layer_order
+from model.board import (Board, Footprint, Layer, NetClass, Pad, Track, Via, arc_points, circle_points, layer_order,
+                         rect_points)
 
 _TOKEN = re.compile(r'\s*(?:(\()|(\))|"((?:[^"\\]|\\.)*)"|([^\s()"]+))')
 
@@ -118,6 +119,34 @@ def read_netclasses(pro_path, nets):
     return classes, assign
 
 
+def _outline(root):
+    """The board's own Edge.Cuts shapes (gr_line / gr_arc / gr_rect / gr_circle / gr_poly) as polylines."""
+    out = []
+    for kind in ("gr_line", "gr_arc", "gr_rect", "gr_circle", "gr_poly"):
+        for n in _kids(root, kind):
+            if (_kid(n, "layer") or ["", ""])[1] != "Edge.Cuts":
+                continue
+            if kind == "gr_line":
+                out.append([_xy(n, "start"), _xy(n, "end")])
+            elif kind == "gr_arc":
+                out.append(arc_points(_xy(n, "start"), _xy(n, "mid"), _xy(n, "end"), 16))
+            elif kind == "gr_rect":
+                out.append(rect_points(*_xy(n, "start"), *_xy(n, "end")))
+            elif kind == "gr_circle":
+                (cx, cy), (ex, ey) = _xy(n, "center"), _xy(n, "end")
+                out.append(circle_points(cx, cy, math.hypot(ex - cx, ey - cy)))
+            else:
+                pts = []
+                for k in (_kid(n, "pts") or [])[1:]:
+                    if isinstance(k, list) and k[0] == "xy":
+                        pts.append((float(k[1]), float(k[2])))
+                    elif isinstance(k, list) and k[0] == "arc":
+                        pts += arc_points(_xy(k, "start"), _xy(k, "mid"), _xy(k, "end"), 16)
+                if pts:
+                    out.append(pts + [pts[0]])
+    return out
+
+
 def load_pcb(path, pro_path=None):
     with open(path, encoding="utf-8") as f:
         root = parse_sexpr(f.read())
@@ -168,6 +197,7 @@ def load_pcb(path, pro_path=None):
     for vn in _kids(root, "via"):
         x, y = _xy(vn, "at")
         board.vias.append(Via(x, y, float(_kid(vn, "size")[1]), _net_name(vn, numbered)))
+    board.outline = _outline(root)
     if layers_node:
         for l in layers_node[1:]:
             if isinstance(l, list) and len(l) >= 3 and isinstance(l[1], str):

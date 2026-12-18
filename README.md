@@ -65,6 +65,8 @@ python -m venv .venv
   of your own for drafts.
 - **Copper:** the existing KiCad tracks and vias around the sandbox are shown
   for reference. A KiCad via can be suppressed (greyed out) with a right click.
+- **Board outline:** the board's Edge.Cuts shapes, as a thin grey line, so you
+  see how much room is left to the edge.
 
 ### Lines: points, layers, vias
 

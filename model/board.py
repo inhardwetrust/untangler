@@ -108,6 +108,7 @@ class Board:
     netclasses: dict = field(default_factory=dict)      # name -> NetClass
     net_class: dict = field(default_factory=dict)       # net name -> netclass name
     layers: list = field(default_factory=list)          # Layer, in layer_order
+    outline: list = field(default_factory=list)         # the Edge.Cuts shapes, each a polyline [(x, y), ...]
 
     def netclass_of(self, net):
         return self.net_class.get(net, "Default")
@@ -136,6 +137,15 @@ def union_box(boxes, margin=0.0):
         return None
     return (min(b[0] for b in boxes) - margin, min(b[1] for b in boxes) - margin,
             max(b[2] for b in boxes) + margin, max(b[3] for b in boxes) + margin)
+
+
+def circle_points(cx, cy, r, n=48):
+    """A closed circle as n+1 points."""
+    return [(cx + r * math.cos(2 * math.pi * i / n), cy + r * math.sin(2 * math.pi * i / n)) for i in range(n + 1)]
+
+
+def rect_points(x0, y0, x1, y1):
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
 
 
 def arc_points(start, mid, end, n=8):

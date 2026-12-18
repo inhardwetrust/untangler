@@ -1,7 +1,8 @@
 # sandbox_view.py
 #
 # The Sandbox: a QGraphicsView of the visible sandbox footprints, the existing
-# copper around them (one layer, view only) and the connection lines.
+# copper around them (one layer, view only), the board outline (Edge.Cuts)
+# and the connection lines.
 # 1 scene unit = 1 mm, y down (KiCad's).
 #
 # Selection: nets (`selected`) and objects of their lines (`objects`): a
@@ -74,12 +75,15 @@ CLEARANCE_RGB = (200, 200, 200)         # the clearance circle around a via poin
 NET_LINE_PX = 5                         # a track narrower than this on screen: no net-colored center line
 COUPLED_RGB, COUPLED_ALPHA = (255, 255, 255), 150   # the zigzag between two coupled segments of a pair
 JUNCTION_RGB = (255, 0, 255)            # a branch point (J) on a trunk
+OUTLINE_RGB = (208, 210, 205)           # the board outline (Edge.Cuts), KiCad's default color
+OUTLINE_PX = 1.5                        # its width on screen
 PICK_PX = 5                             # how close (pixels) a click must be to a line or a point
 HANDLE_PX = 4                           # half size of a point's square
 DRAG_PX = 3                             # a segment drag starts after this many pixels
 
 Z_COPPER_B, Z_COPPER_F, Z_VIA, Z_PAD, Z_LINE, Z_SELECTED, Z_HIGHLIGHT, Z_HANDLE, Z_LABEL = 1, 2, 3, 4, 5, 6, 7, 8, 9
 Z_PAD_TEXT = Z_PAD + 0.5                # pad number / net: over the pad, under the lines
+Z_OUTLINE = 0.5                         # the board outline: under the copper
 PAD_TEXT_PX = 4                         # a pad's number / net shows once its letters are this tall on screen
 _TEXT_FONT = QFont("Segoe UI")
 _TEXT_FONT.setPixelSize(100)            # drawn big, scaled down into the pad (crisp at any zoom)
@@ -323,6 +327,7 @@ class SandboxView(QGraphicsView):
             label.setFlag(QGraphicsSimpleTextItem.ItemIgnoresTransformations)
             label.setPos(x0, y0 - 0.2); label.setZValue(Z_LABEL)
             sc.addItem(label)
+        self._draw_outline(board)
         self._apply_copper()
         r = QRectF(box[0], box[1], box[2] - box[0], box[3] - box[1])
         sc.setSceneRect(r.adjusted(-300, -300, 300, 300))     # room to pan
@@ -402,6 +407,21 @@ class SandboxView(QGraphicsView):
             for it in sc.items(pad_path(p).boundingRect()):
                 if Z_PAD <= it.zValue() <= Z_PAD_TEXT:
                     it.setOpacity(NC_OPACITY)
+
+    def _draw_outline(self, board):
+        """The board outline (Edge.Cuts), the whole of it, a thin line under the copper; not pickable."""
+        pen = QPen(_qc(OUTLINE_RGB), OUTLINE_PX)
+        pen.setCosmetic(True)
+        for pts in board.outline:
+            if len(pts) < 2:
+                continue
+            path = QPainterPath(QPointF(*pts[0]))
+            for p in pts[1:]:
+                path.lineTo(*p)
+            it = QGraphicsPathItem(path)
+            it.setPen(pen); it.setBrush(Qt.NoBrush); it.setZValue(Z_OUTLINE)
+            it.setData(0, "outline"); it.setAcceptedMouseButtons(Qt.NoButton)
+            self.scene().addItem(it)
 
     def _swap_ring(self, f, p):
         if f"{f.ref}.{p.number}" in self.swapped_pads:      # a local swap: an orange ring

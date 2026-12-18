@@ -5,7 +5,8 @@
 
 import os
 
-from model.board import Board, Footprint, Layer, NetClass, Pad, Track, Via, arc_points, layer_order
+from model.board import (Board, Footprint, Layer, NetClass, Pad, Track, Via, arc_points, circle_points, layer_order,
+                         rect_points)
 
 SHAPES = {1: "circle", 2: "rect", 3: "oval", 4: "trapezoid", 5: "roundrect", 6: "chamferedrect", 7: "custom"}
 
@@ -60,6 +61,43 @@ def _pin_name(pad):
         return ""
 
 
+def _outline(b, L):
+    """The board's Edge.Cuts shapes as polylines; a shape kipy cannot describe is left out."""
+    out = []
+    try:
+        shapes = b.get_shapes()
+    except Exception:
+        return out
+    pt = lambda v: (_mm(v.x), _mm(v.y))
+    for s in shapes:
+        try:
+            if L(s.layer) != "Edge.Cuts":
+                continue
+            kind = type(s).__name__
+            if kind == "BoardSegment":
+                out.append([pt(s.start), pt(s.end)])
+            elif kind == "BoardArc":
+                out.append(arc_points(pt(s.start), pt(s.mid), pt(s.end), 16))
+            elif kind == "BoardRectangle":
+                out.append(rect_points(*pt(s.top_left), *pt(s.bottom_right)))
+            elif kind == "BoardCircle":
+                (cx, cy), (ex, ey) = pt(s.center), pt(s.radius_point)
+                out.append(circle_points(cx, cy, ((ex - cx) ** 2 + (ey - cy) ** 2) ** 0.5))
+            elif kind == "BoardPolygon":
+                for poly in s.polygons:
+                    pts = []
+                    for node in poly.outline:
+                        if node.has_point:
+                            pts.append(pt(node.point))
+                        elif node.has_arc:
+                            pts += arc_points(pt(node.arc.start), pt(node.arc.mid), pt(node.arc.end), 16)
+                    if pts:
+                        out.append(pts + [pts[0]])
+        except Exception:
+            continue
+    return out
+
+
 def load_live(board=None):
     b = board or connect()
     try:
@@ -95,6 +133,7 @@ def load_live(board=None):
                 out.tracks.append(Track(_mm(t.start.x), _mm(t.start.y), _mm(t.end.x), _mm(t.end.y), w, lay, net))
         for v in b.get_vias():
             out.vias.append(Via(_mm(v.position.x), _mm(v.position.y), _mm(v.diameter), v.net.name))
+        out.outline = _outline(b, L)
         for lid in b.get_enabled_layers():
             name = L(lid)
             try:

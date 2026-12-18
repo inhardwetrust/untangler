@@ -24,7 +24,8 @@ solution back to KiCad (copper to the board, swaps to the schematic).
 
 - **Live board: KiCad IPC API** (`kicad-python`, module `kipy`; KiCad 9,
   Preferences -> Plugins -> Enable KiCad API). Read: footprints, pads,
-  tracks, vias, nets, netclasses with colors (`get_netclass_for_nets`,
+  tracks, vias, the board outline (Edge.Cuts shapes, `get_shapes`), nets,
+  netclasses with colors (`get_netclass_for_nets`,
   `project.get_net_classes`). Write (later): tracks, vias, net changes in
   one commit (one Ctrl+Z in KiCad).
 - **Board file** (`.kicad_pcb` + `.kicad_pro` for netclasses): the same
