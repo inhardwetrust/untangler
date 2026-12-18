@@ -1,0 +1,206 @@
+# Untangler
+
+An interactive sandbox for the topology of dense connections on a KiCad board: a
+BGA to a DDR3 chip, a connector to an FPGA bank. You pull a few parts into the
+sandbox and see their nets as straight lines pad to pad. You bend the lines,
+put segments on layers, add vias, try pin swaps and count crossings. Then you
+tune lengths with meanders, couple diff pairs and send the pin swaps back to
+KiCad.
+
+![The untangler on a Zynq + DDR3 board](docs/img/01.png)
+
+It is not a router and not a DRC. KiCad stays the source of truth: the board,
+the netclasses and their colors are read from it, and the final copper and the
+strict DRC are done in KiCad.
+
+## The idea: edit nets, not tracks
+
+A router draws a track from A to B. Here a net's connection line *is* the path
+from A to B from the start, and the work is to describe it. You add points,
+give segments a layer and a width, and a via appears where the layer changes.
+Meanders go on segments. The crossings count says how good the topology is.
+
+Everything is per line: a line is pad to pad, taken from the minimum spanning
+tree of the net's pads, like KiCad's ratsnest. The session keeps each line's
+points under the pad pair, so they survive hiding a net or a footprint.
+
+| Before: KiCad's straight lines | After: the same nets routed in the sandbox |
+|---|---|
+| ![Straight lines, crossings counted](docs/img/ratsnest.png) | ![Routed](docs/img/overview.png) |
+
+## Running
+
+Windows, Python 3.11+, KiCad 9 (the IPC API: Preferences > Plugins > Enable
+KiCad API, for the live board).
+
+```
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python main.py [PROJECT.kicad_pro] [--file]
+```
+
+- No project given: the last one opens. File > Open Project picks another.
+- **Board source:** the live board through the API when KiCad's PCB editor has
+  this project open, else the `.kicad_pcb` file. `--file` never uses the live
+  board. Pull re-reads it.
+- **Data:** the tool keeps its data inside the project, in `<project>/untangler/`:
+  - `session.toml` — text, diffable: the sandbox, the routes, swaps, pairs,
+    meanders, classes;
+  - `ui.json` — the window as you left it.
+
+## Features
+
+### Sandbox: parts and nets
+
+- **Import scope:** footprints. Right click > Add to Sandbox. Each item has an
+  eye: hide it without removing it.
+- **Nets:** the nets to draw, in folders with their own eyes; Ctrl / Shift
+  pick several. A net with no pad on a sandbox part is grey.
+- **Net classes:** show / hide lines by class, in the project's netclass
+  colors.
+- **Layers** (floating panel): the Work layers with eyes, and virtual layers
+  of your own for drafts.
+- **Copper:** the existing KiCad tracks and vias around the sandbox are shown
+  for reference. A KiCad via can be suppressed (greyed out) with a right click.
+
+### Lines: points, layers, vias
+
+![Editing a line](docs/img/edit_line.png)
+
+- **Points:**
+  - double click on a line adds a point; double click on a point removes it;
+  - drag a point to move it;
+  - drag a segment to move it parallel (both ends go; at a pad a new point is
+    made).
+- **Segment layer:** set it in the right-click menu or in Properties. A
+  segment with a layer is drawn as a track at its real width in the layer's
+  color.
+- **Vias:** a via appears by itself where two segments are on different
+  layers, or where a segment leaves a pad on a layer the pad is not on. It is
+  drawn at its real size, with its clearance circle.
+- **Selection:** click a point or a segment; Ctrl+click adds more.
+  Properties shows and edits what is picked: net, pads with their pin names,
+  layer, width, length, meander.
+- **Undo / redo:** Ctrl+Z / Ctrl+Y; every edit is one step.
+
+| Point menu: via class | Segment menu of a picked pair: swaps, meander |
+|---|---|
+| ![Point menu](docs/img/menu_point.png) | ![Swap menu](docs/img/menu_swap.png) |
+
+### Widths and via classes
+
+- **Width classes** (Defines tab): for example Default 0.15 and Neck 0.1.
+  Each net, or a single segment, can take a class. A neck-down under the BGA
+  is just a few segments with Neck.
+- **Via classes:** diameter, hole and clearance. Default is in the Project
+  tab, others in Defines. A point can take its own class.
+
+| Project | Defines | Diff pairs |
+|---|---|---|
+| ![Project tab](docs/img/tab_project.png) | ![Defines tab](docs/img/tab_defines.png) | ![Diff pairs tab](docs/img/tab_pairs.png) |
+
+### Length tuning: meanders
+
+![A meander on one segment](docs/img/meander.png)
+
+- **A meander** on a segment adds length. Properties sets:
+  - amplitude, spacing, corner (round to square);
+  - **bias** — the wave off the segment's center line, up to one-sided;
+  - **orientation** — along the segment, or orthogonal (horizontal /
+    vertical) for a slanted one.
+- **Length:** Properties shows the added length; the net's length counts it.
+- **Area:** the meander's copper area is shown, to check the neighbours'
+  clearance before it goes on.
+- **Suppress:** draws the meander straight but keeps it, to compare.
+- **Does not fit:** a meander that cannot be built is marked red, with the
+  reason.
+
+### Diff pairs
+
+![A pair meander on DQS0](docs/img/pair_meander.png)
+
+- **Diff pairs tab:** the pairs (P, N, gap). "Find _P / _N" fills them from
+  the net names.
+- **Coupled runs:** where P and N run within gap + tolerance, a white zigzag
+  marks it. A picked net highlights its partner.
+- **Pair:** two segments, one of each net, become a pair. They are aligned,
+  move together, and carry one **pair meander**, the same shape on both
+  halves.
+
+### Branches (J)
+
+![A tail branching off its trunk at J](docs/img/branch.png)
+
+A termination tail leaves its trunk in the middle (the address bus: U1 → U6,
+then U6 → the resistor pack). As two pad-to-pad lines, the shared part would
+be stored twice, and editing one line would split them into a loop.
+
+- **What a branch does:** the tail's part from the shared pad to J *is* the
+  trunk's copper.
+  - It is drawn and counted once.
+  - J is a magenta diamond on the trunk.
+  - J follows when the trunk is edited.
+  - If J disappears from the trunk, the branch is dropped and the tail keeps
+    its route.
+- **Making branches:**
+  - Edit > Branch overlapping lines (J) makes every such pair at once;
+  - right click on a trunk point > Branch … from here (J) makes one;
+  - right click on the J or on a branch segment > Unbranch removes it.
+
+![Point menu on a J](docs/img/menu_branch.png)
+
+### Pin swaps
+
+- **Pick a pair:** Shift+click segments of two nets. Their menu offers "Swap at
+  U6: E3 ↔ H3", and "… and reset" to straighten both nets after it.
+- **Local first:** the session keeps the swap. The swapped pads get an orange
+  ring, the lines keep their points.
+- **Apply swaps to KiCad (N):**
+  - exchanges the two pins' labels in the schematic, while it is closed in
+    KiCad; flat schematics only;
+  - gives the copper on the pads the new net, through the API or the file;
+    then press F8 in the board.
+  - Backups and a journal are written.
+- **Discard swaps:** drops all local swaps.
+
+### Pads and numbers
+
+![Pad text](docs/img/pad_text.png)
+
+- **Pad text:** as in KiCad, the number and the net, once the pads are big
+  enough on screen.
+- **Pads:** in their net class colors, or in their copper layer's colors.
+- **Numbers:** lines, crossings in total and per pair of net classes, so a
+  swap or a reroute shows at once whether it helped.
+
+![Numbers](docs/img/numbers.png)
+
+### Working with an AI assistant (control channel)
+
+- **The channel:** the window listens on 127.0.0.1 (a random port and token in
+  `%APPDATA%\untangler\control.json`). An assistant such as Claude Code can:
+  - read it: routes, lengths, copper, pads, screenshots;
+  - edit it while the toolbar's **Claude edits** is on: set a route, a layer, a
+    meander, branch lines.
+- **Safety:** every edit is one undo step, and edits are refused while you
+  drag.
+- **Client:** `tools/ui.py` is a small command-line client. The commands are
+  listed in `CLAUDE.md`.
+
+## Not yet
+
+- Copper back to KiCad as tracks; for now this is done by scripts outside
+  the tool.
+- Constraints that know about the parts ("swap only within a byte").
+
+## Development
+
+- **Code:**
+  - `model/` — plain data, no Qt: board, connection lines, session,
+    meanders, swaps;
+  - `kicad/` — the live and file sources, schematic and board writers;
+  - `view/` — PySide6.
+- **Design:** `DESIGN.md` has the design; `CLAUDE.md` has the working notes.
+- **Checks:** `checks/check_*.py` run offscreen on a copy of a real board. Set
+  `UNTANGLER_TEST_BOARD` to a `.kicad_pcb`, or put its path into
+  `checks/test_board.txt`.

@@ -60,7 +60,8 @@ draft lines, dumb swaps, and pushing the result back to KiCad.
   `checks/check_pair_mode.py` (pairs: alignment, mitred chains, pads, twin drags (real mouse), old pairs kept),
   `checks/check_tune_box.py` (the meander's area against the drawn copper),
   `checks/check_tune_bias.py` (bias: one-sided / uneven meanders, single and pair),
-  `checks/check_tune_orient.py` (orientation along / orthogonal, single and pair)
+  `checks/check_tune_orient.py` (orientation along / orthogonal, single and pair),
+  `checks/check_branches.py` (branch points J: trunk edits carry the branch, unbranch, toml, control)
   (offscreen; with --keep it saves two screenshots).
 - `model/` plain data, no Qt, no kipy: `board.py`, `connections.py`
   (MST lines, crossings), `session.py`.
