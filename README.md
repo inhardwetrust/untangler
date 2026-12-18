@@ -13,10 +13,13 @@ It is not a router and not a DRC. KiCad stays the source of truth: the board,
 the netclasses and their colors are read from it, and the final copper and the
 strict DRC are done in KiCad.
 
-## The idea: edit nets, not tracks
+## The idea: elastic editing — edit nets, not tracks
 
 A router draws a track from A to B. Here a net's connection line *is* the path
-from A to B from the start, and the work is to describe it. You add points,
+from A to B from the start, and the work is to describe it. We call this
+**elastic editing**: a line is an elastic band fixed at its two pads. It never
+breaks and is never unrouted. You pull a point and the band stretches after
+it; you drag a segment and both of its neighbours follow. Then you add points,
 give segments a layer and a width, and a via appears where the layer changes.
 Meanders go on segments. The crossings count says how good the topology is.
 
@@ -67,9 +70,9 @@ python -m venv .venv
 
 ![Editing a line](docs/img/edit_line.png)
 
-- **Points:**
+- **Points** (elastic editing: the line stays connected whatever you do):
   - double click on a line adds a point; double click on a point removes it;
-  - drag a point to move it;
+  - drag a point to move it; its two segments stretch after it;
   - drag a segment to move it parallel (both ends go; at a pad a new point is
     made).
 - **Segment layer:** set it in the right-click menu or in Properties. A
@@ -177,17 +180,32 @@ be stored twice, and editing one line would split them into a loop.
 
 ### Working with an AI assistant (control channel)
 
+You and the assistant work in the same window on the same data. There is no
+second copy to merge.
+
 - **The channel:** the window listens on 127.0.0.1 (a random port and token in
   `%APPDATA%\untangler\control.json`). An assistant such as Claude Code can:
-  - read it: routes, lengths, copper, pads, screenshots;
-  - fold and unfold folders in the panels, and ring a soft **ding** when it
-    has finished a task;
-  - edit it while the toolbar's **Claude edits** is on: set a route, a layer, a
-    meander, branch lines, sort nets into the Nets folders.
-- **Safety:** every edit of the routes is one undo step (folders, as in the
-  Nets panel, are not), and edits are refused while you drag.
-- **Client:** `tools/ui.py` is a small command-line client. The commands are
-  listed in `CLAUDE.md`.
+  - **read** everything in numbers: routes point by point, lengths, copper,
+    pads, crossings, your selection ("here" is what you picked), screenshots;
+  - **show** without changing the design, always allowed: select nets, zoom,
+    write a line in the status bar, fold and unfold the folders of the Nets,
+    Import scope and Layers panels (`fold`; saved in `ui.json` like your own
+    clicks);
+  - **edit** while the toolbar's **Claude edits** is on: set a route, a layer,
+    a width, a meander, pair segments, branch lines, bring nets in and sort
+    them into Nets folders (`move_nets`, `delete_net_folder`).
+- **The ding:** when the assistant has finished a task it rings a soft short
+  bell (`beep`) and writes what it did in the status bar, so you know you can
+  look. The sound is a generated `ding.wav` beside the settings in
+  `%APPDATA%\untangler`; put your own `.wav` there to change it.
+- **Safety:**
+  - every edit of the routes is one undo step, shown in the status bar as
+    "Claude: …", so Ctrl+Z takes it back (folders are not undo steps, as in
+    the Nets panel);
+  - edits are refused while you drag.
+- **Client:** `tools/ui.py` is a small command-line client
+  (`ui.py describe` lists every command). How an assistant should use them:
+  `CLAUDE.md`.
 
 ## Not yet
 
