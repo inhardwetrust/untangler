@@ -22,6 +22,9 @@ class Pad:
     layers: tuple           # copper layer names, e.g. ("F.Cu",) or ("F.Cu", "B.Cu", ...)
     net: str
     function: str = ""      # the symbol pin's name ("PS_DDR_DQ8_502", "DQ14"); "" if unknown
+    rratio: float = 0.25    # roundrect: corner radius / the shorter side
+    clearance: float = None # mm: a local copper clearance (the pad's own, else its footprint's); None: the class's
+    clearance_from: str = ""  # "pad" | "footprint" | "" (none)
 
 
 @dataclass
@@ -91,10 +94,14 @@ def layer_order(name):
     return (1, TECH_ORDER.index(name) if name in TECH_ORDER else 10 ** 6, name)
 
 
+DEFAULT_CLEARANCE = 0.2     # mm: KiCad's Default netclass clearance
+
+
 @dataclass
 class NetClass:
     name: str
     color: tuple = None      # (r, g, b) 0..255, or None: no color in the project
+    clearance: float = None  # mm: the class's copper clearance; None: not given (Default's applies)
 
 
 @dataclass
@@ -109,9 +116,26 @@ class Board:
     net_class: dict = field(default_factory=dict)       # net name -> netclass name
     layers: list = field(default_factory=list)          # Layer, in layer_order
     outline: list = field(default_factory=list)         # the Edge.Cuts shapes, each a polyline [(x, y), ...]
+    min_clearance: float = 0.0                          # mm: Board Setup > Constraints, the floor of every clearance
 
     def netclass_of(self, net):
         return self.net_class.get(net, "Default")
+
+    def net_clearance(self, net):
+        """mm: the copper clearance of a net's class (Default's when the class gives none; KiCad's 0.2 if neither),
+        not under the board's minimum."""
+        nc = self.netclasses.get(self.netclass_of(net))
+        if nc is None or nc.clearance is None:
+            nc = self.netclasses.get("Default")
+        v = nc.clearance if nc is not None and nc.clearance is not None else DEFAULT_CLEARANCE
+        return max(v, self.min_clearance)
+
+    def pad_clearance(self, p):
+        """(mm, from): a pad's copper clearance as KiCad takes it, without custom rules: its own override,
+        else its footprint's, else its net's class ("pad" | "footprint" | "class")."""
+        if p.clearance is not None:
+            return max(p.clearance, self.min_clearance), p.clearance_from or "pad"
+        return self.net_clearance(p.net), "class"
 
     def color_of(self, net):
         nc = self.netclasses.get(self.netclass_of(net))

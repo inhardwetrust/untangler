@@ -67,6 +67,13 @@ python -m venv .venv
   for reference. A KiCad via can be suppressed (greyed out) with a right click.
 - **Board outline:** the board's Edge.Cuts shapes, as a thin grey line, so you
   see how much room is left to the edge.
+- **Pad clearance:** a dashed outline around a KiCad pad at its copper
+  clearance, shown only where you work, so a connector or a BGA does not turn
+  into a mess: around the other nets' pads near a selected line (on a layer
+  they share), at the larger of the pad's and the line's clearance, as KiCad
+  takes the two; and around a picked pad. The clearance is KiCad's: the pad's
+  own override, else its footprint's, else its net class's, never under the
+  board's minimum. Custom rules (`.kicad_dru`) are not read: DRC has the last word.
 
 ### Lines: points, layers, vias
 

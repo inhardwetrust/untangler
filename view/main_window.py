@@ -1084,7 +1084,9 @@ class MainWindow(QMainWindow):
                   Field("net", "Net", values=[p.net or "(none)"])]
         if kicad_net != p.net:
             fields.append(Field("kicad_net", "KiCad net", values=[f"{kicad_net}  (a local swap changed it)"]))
+        cl, src = self.board.pad_clearance(p)
         fields += [Field("class", "Class", values=[self.board.netclass_of(p.net) if p.net else "-"]),
+                   Field("clearance", "Clearance, mm", values=[f"{cl:.3f}  ({'its class' if src == 'class' else src})"]),
                    Field("part", "Part", values=[f"{ref}  {fp.value}".strip()]),
                    Field("layers", "Layers", values=[", ".join(p.layers) or "-"]),
                    Field("size", "Size, mm", values=[f"{p.sx:.3f} x {p.sy:.3f}  ({p.shape})"]),

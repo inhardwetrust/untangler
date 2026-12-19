@@ -95,6 +95,16 @@ def _rgb(text):
     return tuple(int(round(c)) for c in v[:3])
 
 
+def read_min_clearance(pro_path):
+    """mm: Board Setup > Constraints > minimum clearance from a .kicad_pro; 0 if unknown."""
+    try:
+        with open(pro_path, encoding="utf-8") as f:
+            v = json.load(f)["board"]["design_settings"]["rules"].get("min_clearance", 0.0)
+        return float(v) if isinstance(v, (int, float)) else 0.0
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+
+
 def read_netclasses(pro_path, nets):
     """(netclasses, net -> class) from a .kicad_pro; first matching pattern wins."""
     classes, assign = {"Default": NetClass("Default")}, {}
@@ -104,7 +114,9 @@ def read_netclasses(pro_path, nets):
     except (OSError, ValueError):
         return classes, assign
     for c in ns.get("classes", []):
-        classes[c["name"]] = NetClass(c["name"], _rgb(c.get("pcb_color")))
+        cl = c.get("clearance")
+        classes[c["name"]] = NetClass(c["name"], _rgb(c.get("pcb_color")),
+                                      float(cl) if isinstance(cl, (int, float)) else None)
     explicit = ns.get("netclass_assignments") or {}
     patterns = ns.get("netclass_patterns") or []
     for net in nets:
@@ -117,6 +129,16 @@ def read_netclasses(pro_path, nets):
                 assign[net] = p["netclass"]
                 break
     return classes, assign
+
+
+def _local_clearance(node):
+    """mm: a footprint's or a pad's (clearance x); None when absent or 0 (KiCad: 0 = not set)."""
+    k = _kid(node, "clearance")
+    try:
+        v = float(k[1]) if k else 0.0
+    except (ValueError, IndexError):
+        v = 0.0
+    return v if v > 0 else None
 
 
 def _outline(root):
@@ -173,6 +195,7 @@ def load_pcb(path, pro_path=None):
                 value = t[2]
         side = "B" if (_kid(fpn, "layer") or ["", "F.Cu"])[1].startswith("B.") else "F"
         fp = Footprint(ref, value, fx, fy, fa, side)
+        fcl = _local_clearance(fpn)                 # the footprint's own clearance override
         c, s = math.cos(math.radians(fa)), math.sin(math.radians(fa))
         for pn in _kids(fpn, "pad"):
             pat = _kid(pn, "at")
@@ -180,10 +203,15 @@ def load_pcb(path, pro_path=None):
             pa = float(pat[3]) if len(pat) > 3 else 0.0
             size = _kid(pn, "size")
             sx, sy = (float(size[1]), float(size[2])) if size else (0.0, 0.0)
+            pcl = _local_clearance(pn)
+            rr = _kid(pn, "roundrect_rratio")
             fp.pads.append(Pad(ref, pn[1], fx + px * c + py * s, fy - px * s + py * c, sx, sy, pa,
                                pn[3] if len(pn) > 3 and isinstance(pn[3], str) else "rect",
                                _copper(_layers(pn), copper_layers), _net_name(pn, numbered),
-                               str(_kid(pn, "pinfunction")[1]) if _kid(pn, "pinfunction") else ""))
+                               str(_kid(pn, "pinfunction")[1]) if _kid(pn, "pinfunction") else "",
+                               rratio=float(rr[1]) if rr else 0.25,
+                               clearance=pcl if pcl is not None else fcl,
+                               clearance_from="pad" if pcl is not None else "footprint" if fcl is not None else ""))
         if ref:
             board.footprints[ref] = fp
     for sn in _kids(root, "segment"):
@@ -207,4 +235,5 @@ def load_pcb(path, pro_path=None):
     nets = {p.net for fp in board.footprints.values() for p in fp.pads} | {t.net for t in board.tracks}
     pro = pro_path or os.path.splitext(path)[0] + ".kicad_pro"
     board.netclasses, board.net_class = read_netclasses(pro, sorted(n for n in nets if n))
+    board.min_clearance = read_min_clearance(pro)
     return board

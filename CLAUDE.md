@@ -62,7 +62,8 @@ draft lines, dumb swaps, and pushing the result back to KiCad.
   `checks/check_tune_bias.py` (bias: one-sided / uneven meanders, single and pair),
   `checks/check_tune_orient.py` (orientation along / orthogonal, single and pair),
   `checks/check_branches.py` (branch points J: trunk edits carry the branch, unbranch, toml, control),
-  `checks/check_corners.py` (rounded corners: the arc, room, via, undo, toml, control, meander joints)
+  `checks/check_corners.py` (rounded corners: the arc, room, via, undo, toml, control, meander joints),
+  `checks/check_pad_clearance.py` (pad clearance: pad / footprint / class / minimum, shown near the selection)
   (offscreen; with --keep it saves two screenshots).
 - `model/` plain data, no Qt, no kipy: `board.py`, `connections.py`
   (MST lines, crossings), `session.py`.
@@ -99,7 +100,7 @@ directly while the window runs.
     last = pad b; kind, via class and size) and segments (layer, width
     class and mm, length, straight length, meander and what it adds);
   - `selection`, `net name=` (length with meanders, by layer, vias, width
-    class, pair), `pads [ref=|net=|box]`, `copper x0= y0= x1= y1=` (KiCad's
+    class, pair), `pads [ref=|net=|box]` (with `clearance`, `clearance_from`), `copper x0= y0= x1= y1=` (KiCad's
     tracks and vias there), `crossings [net=]`, `status`;
   - `screenshot path=` (the user's window as it is), `zoom`, `fit`,
     `note text=` (a status bar line for the user),

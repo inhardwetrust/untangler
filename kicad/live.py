@@ -7,6 +7,7 @@ import os
 
 from model.board import (Board, Footprint, Layer, NetClass, Pad, Track, Via, arc_points, circle_points, layer_order,
                          rect_points)
+from kicad.pcbfile import read_min_clearance
 
 SHAPES = {1: "circle", 2: "rect", 3: "oval", 4: "trapezoid", 5: "roundrect", 6: "chamferedrect", 7: "custom"}
 
@@ -59,6 +60,20 @@ def _pin_name(pad):
         return pad.symbol_pin.name or ""
     except Exception:                       # noqa: BLE001 - an older KiCad has no such field
         return ""
+
+
+def _nm_or_none(v):
+    """mm from a clearance in nm; None when not set or 0 (KiCad: 0 = no override)."""
+    return _mm(v) if isinstance(v, (int, float)) and v > 0 else None
+
+
+def _fp_clearance(f):
+    """mm: a footprint's own copper clearance override, or None."""
+    try:
+        ov = f.proto.overrides
+        return _nm_or_none(ov.copper_clearance.value_nm) if ov.HasField("copper_clearance") else None
+    except Exception:                       # noqa: BLE001 - an older kipy has no overrides
+        return None
 
 
 def _outline(b, L):
@@ -114,14 +129,19 @@ def load_live(board=None):
             ref = f.reference_field.text.value
             fp = Footprint(ref, f.value_field.text.value, _mm(f.position.x), _mm(f.position.y),
                            f.orientation.degrees, "B" if L(f.layer).startswith("B.") else "F")
+            fcl = _fp_clearance(f)
             for p in f.definition.pads:
                 ps = p.padstack
                 cl = ps.copper_layers[0] if ps.copper_layers else None
                 sx, sy = (_mm(cl.size.x), _mm(cl.size.y)) if cl else (0.0, 0.0)
                 layers = tuple(n for n in (L(i) for i in ps.layers) if n.endswith(".Cu"))
+                pcl = _nm_or_none(getattr(p, "copper_clearance_override", None))
+                rr = getattr(cl, "corner_rounding_ratio", None) if cl else None
                 fp.pads.append(Pad(ref, p.number, _mm(p.position.x), _mm(p.position.y), sx, sy,
                                    ps.angle.degrees, SHAPES.get(cl.shape if cl else 0, "rect"), layers, p.net.name,
-                                   _pin_name(p)))
+                                   _pin_name(p), rratio=float(rr) if rr else 0.25,
+                                   clearance=pcl if pcl is not None else fcl,
+                                   clearance_from="pad" if pcl is not None else "footprint" if fcl is not None else ""))
             out.footprints[ref] = fp
         for t in b.get_tracks():
             net, w, lay = t.net.name, _mm(t.width), L(t.layer)
@@ -146,13 +166,14 @@ def load_live(board=None):
             col = c.board_color
             rgb = None if col is None or col.alpha == 0 else (round(col.red * 255), round(col.green * 255),
                                                                round(col.blue * 255))
-            out.netclasses[c.name] = NetClass(c.name, rgb)
+            out.netclasses[c.name] = NetClass(c.name, rgb, _nm_or_none(getattr(c, "clearance", None)))
         out.netclasses.setdefault("Default", NetClass("Default"))
         nets = list(b.get_nets())
         for net, nc in b.get_netclass_for_nets(nets).items():
             key = net if isinstance(net, str) else net.name
             if nc is not None and nc.name != "Default":
                 out.net_class[key] = nc.name
+        out.min_clearance = read_min_clearance(os.path.join(proj.path, name + ".kicad_pro"))     # no API for it
     except LiveError:
         raise
     except Exception as error:

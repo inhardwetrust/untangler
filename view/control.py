@@ -339,7 +339,8 @@ def _box(x0, y0, x1, y1):
 
 
 def pads(window, ref=None, net=None, x0=None, y0=None, x1=None, y1=None):
-    """Pads (of a footprint / a net / in a box, mm): ref, number, net, xy, size, angle, layers, pin name."""
+    """Pads (of a footprint / a net / in a box, mm): ref, number, net, xy, size, angle, layers, pin name,
+    copper clearance (mm) and where it comes from: "pad" / "footprint" (a local override) or "class"."""
     b, box = window.board, _box(x0, y0, x1, y1)
     if b is None:
         raise CommandError("no board")
@@ -350,9 +351,11 @@ def pads(window, ref=None, net=None, x0=None, y0=None, x1=None, y1=None):
         for p in fp.pads:
             if (net and p.net != net) or not _in(p.x, p.y, box):
                 continue
+            cl, src = b.pad_clearance(p)
             out.append({"ref": p.ref, "number": p.number, "net": p.net, "xy": [_r(p.x), _r(p.y)],
                         "size": [_r(p.sx), _r(p.sy)], "angle": p.angle, "shape": p.shape,
-                        "layers": list(p.layers), "function": p.function})
+                        "layers": list(p.layers), "function": p.function,
+                        "clearance": _r(cl), "clearance_from": src})
     return out
 
 

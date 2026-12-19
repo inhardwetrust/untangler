@@ -73,6 +73,7 @@ THROUGH_PAD = (227, 183, 46)            # a pad on every copper layer, in copper
 TRACK_ALPHA = 200                       # a segment with a layer: its track, in the layer's color
 VIA_DEFAULT = (0.4, 0.25, 0.1)          # mm: diameter, drill, clearance when no via_params is given
 CLEARANCE_RGB = (200, 200, 200)         # the clearance circle around a via point
+PAD_CLEAR_NEAR = 0.5                    # mm: a pad this close to a selected line (edge to edge) shows its clearance
 NET_LINE_PX = 5                         # a track narrower than this on screen: no net-colored center line
 COUPLED_RGB, COUPLED_ALPHA = (255, 255, 255), 150   # the zigzag between two coupled segments of a pair
 JUNCTION_RGB = (255, 0, 255)            # a branch point (J) on a trunk
@@ -94,20 +95,23 @@ def _qc(rgb, alpha=255):
     return QColor(rgb[0], rgb[1], rgb[2], alpha)
 
 
-def pad_path(p):
-    """The pad's outline in scene coordinates."""
+def pad_path(p, grow=0.0):
+    """The pad's outline in scene coordinates; `grow` mm: the outline moved out by that much (a clearance:
+    the corners round by it, as KiCad measures). Trapezoid / chamfered / custom: their box."""
     path = QPainterPath()
     if p.shape == "circle":
-        r = max(p.sx, p.sy) / 2
+        r = max(p.sx, p.sy) / 2 + grow
         path.addEllipse(QPointF(p.x, p.y), r, r)
         return path
-    rect = QRectF(-p.sx / 2, -p.sy / 2, p.sx, p.sy)
+    rect = QRectF(-p.sx / 2 - grow, -p.sy / 2 - grow, p.sx + 2 * grow, p.sy + 2 * grow)
     if p.shape == "oval":
-        r = min(p.sx, p.sy) / 2
+        r = min(p.sx, p.sy) / 2 + grow
         path.addRoundedRect(rect, r, r)
     elif p.shape == "roundrect":
-        r = min(p.sx, p.sy) * 0.25
+        r = min(p.sx, p.sy) * p.rratio + grow
         path.addRoundedRect(rect, r, r)
+    elif grow > 0:
+        path.addRoundedRect(rect, grow, grow)
     else:
         path.addRect(rect)
     t = QTransform()
@@ -147,6 +151,27 @@ def _polyline_item(pts):
     it = QGraphicsPathItem(path)
     it.setBrush(Qt.NoBrush)
     return it
+
+
+def _box_seg_dist(x0, y0, x1, y1, hw, hh):
+    """Distance from the box |x| <= hw, |y| <= hh to the segment (x0, y0)-(x1, y1); 0 when they meet."""
+    t0, t1, dx, dy = 0.0, 1.0, x1 - x0, y1 - y0
+    for p, q in ((-dx, x0 + hw), (dx, hw - x0), (-dy, y0 + hh), (dy, hh - y0)):     # Liang-Barsky clip
+        if p == 0:
+            if q < 0:
+                break
+        else:
+            t = q / p
+            if p < 0:
+                t0 = max(t0, t)
+            else:
+                t1 = min(t1, t)
+    else:
+        if t0 <= t1:
+            return 0.0
+    out = [math.hypot(max(abs(x) - hw, 0.0), max(abs(y) - hh, 0.0)) for x, y in ((x0, y0), (x1, y1))]
+    out += [_seg_dist(cx, cy, x0, y0, x1, y1)[0] for cx in (-hw, hw) for cy in (-hh, hh)]
+    return min(out)
 
 
 def _seg_dist(px, py, x0, y0, x1, y1):
@@ -220,6 +245,7 @@ class SandboxView(QGraphicsView):
         self._cur_pad = None            # while building: the current pad's item list
         self.show_pad_text = True
         self._pad_mark = None
+        self.pad_clear_items = []       # the dashed clearances of the pads near the selection
         self._pair = []                 # the segments picked with Shift, in order (at most 2)
         self.show_copper, self.show_lines = True, True
         self.highlight = None
@@ -243,6 +269,7 @@ class SandboxView(QGraphicsView):
         sc = self.scene()
         sc.clear()
         self._pad_mark = None                   # cleared with the scene
+        self.pad_clear_items = []
         self.pair_items = []
         keep_pad = self.picked_pad
         self.board, self.pads, self.pad_texts, self.nc_pads = board, [], [], []
@@ -337,6 +364,7 @@ class SandboxView(QGraphicsView):
         r = QRectF(box[0], box[1], box[2] - box[0], box[3] - box[1])
         sc.setSceneRect(r.adjusted(-300, -300, 300, 300))     # room to pan
         self._pad_mark = None                   # cleared with the scene
+        self.pad_clear_items = []
         self.update_pad_text()
         self.pick_pad(keep_pad)
         self.set_lines(lines)
@@ -664,7 +692,78 @@ class SandboxView(QGraphicsView):
                 self.scene().removeItem(it)
             self.line_items[kk] = self._line_items(kk)
 
+    def pad_clearances(self):
+        """{id(pad): (pad, mm)}: the pads whose clearance shows. A picked pad: its own. Other nets' pads
+        near a selected line's segment (on a layer they share, or a draft one): the larger of the pad's
+        clearance and the line's net class clearance, as KiCad takes the two (custom rules aside)."""
+        out = {}
+        b = self.board
+        if b is None:
+            return out
+        if self.picked_pad:
+            p = next((p for p in self.pads if f"{p.ref}.{p.number}" == self.picked_pad), None)
+            if p is not None and id(p) not in self.hidden_pads:
+                out[id(p)] = (p, b.pad_clearance(p)[0])
+        if not self.selected or not self.show_lines:
+            return out
+        segs = []                                       # (polyline, layer, net, half width)
+        for l in self.lines:
+            if l.net not in self.selected:
+                continue
+            pts, layers, widths = l.points(), l.seg_layers(), l.seg_widths()
+            for s in range(len(pts) - 1):
+                if not self.layer_shown(layers[s]):
+                    continue
+                tuned = self.shapes.get((l.key, s))
+                poly = tuned.pts if tuned and tuned.meander else self.drawn.get((l.key, s)) or [pts[s], pts[s + 1]]
+                cu = layers[s] if layers[s] and layers[s].endswith(".Cu") else ""
+                hw = self.seg_width(l.net, widths[s]) / 2 if cu else 0.0
+                segs.append((poly, cu, l.net, hw))
+        if not segs:
+            return out
+        own = {}
+        for p in self.pads:
+            if id(p) in self.hidden_pads or p.net in self.selected:
+                continue
+            reach = math.hypot(p.sx, p.sy) / 2 + PAD_CLEAR_NEAR
+            c, sn = math.cos(math.radians(p.angle)), math.sin(math.radians(p.angle))
+            best = None
+            for poly, cu, net, hw in segs:
+                if cu and cu not in p.layers:
+                    continue
+                for (ax, ay), (bx, by) in zip(poly, poly[1:]):
+                    if _seg_dist(p.x, p.y, ax, ay, bx, by)[0] > reach + hw:
+                        continue
+                    # into the pad's frame (KiCad angles turn counter-clockwise on screen, y down)
+                    lx0, ly0 = (ax - p.x) * c - (ay - p.y) * sn, (ax - p.x) * sn + (ay - p.y) * c
+                    lx1, ly1 = (bx - p.x) * c - (by - p.y) * sn, (bx - p.x) * sn + (by - p.y) * c
+                    if _box_seg_dist(lx0, ly0, lx1, ly1, p.sx / 2, p.sy / 2) - hw <= PAD_CLEAR_NEAR:
+                        best = max(best or 0.0, b.net_clearance(net))
+                        break
+            if best is not None:
+                if id(p) not in own:
+                    own[id(p)] = b.pad_clearance(p)[0]
+                out[id(p)] = (p, max(best, own[id(p)], out.get(id(p), (p, 0.0))[1]))
+        return out
+
+    def _draw_pad_clearances(self):
+        sc = self.scene()
+        for it in self.pad_clear_items:
+            sc.removeItem(it)
+        self.pad_clear_items = []
+        for p, mm in self.pad_clearances().values():
+            if mm <= 0:
+                continue
+            it = QGraphicsPathItem(pad_path(p, mm))
+            pen = QPen(_qc(CLEARANCE_RGB, 150), 1, Qt.DashLine)
+            pen.setCosmetic(True)
+            it.setPen(pen); it.setBrush(Qt.NoBrush); it.setZValue(Z_PAD_TEXT + 0.1)
+            it.setData(0, "pad clearance")
+            sc.addItem(it)
+            self.pad_clear_items.append(it)
+
     def _handles(self):
+        self._draw_pad_clearances()
         sc = self.scene()
         for item, _, _ in self.handles:
             sc.removeItem(item)
@@ -703,6 +802,7 @@ class SandboxView(QGraphicsView):
             self._pad_mark.setPen(self._pen((255, 230, 0), 255, 2, True)); self._pad_mark.setBrush(Qt.NoBrush)
             self._pad_mark.setZValue(Z_HIGHLIGHT)
             self.scene().addItem(self._pad_mark)
+        self._draw_pad_clearances()
 
     def set_selection(self, nets, objects=()):
         """Nets and objects (objects of other nets are dropped); redraws what changed. A picked pad goes."""
@@ -1230,6 +1330,7 @@ class SandboxView(QGraphicsView):
             (fx, fy), twins = self._twin_from
             self._move_twins(twins, sp.x() - fx, sp.y() - fy)
             self._redraw_line(k)
+            self._draw_pad_clearances()
             for item, hk, hi in self.handles:
                 if (hk, hi) == (k, i):
                     item.setPos(sp)

@@ -399,6 +399,19 @@ Two parts, a splitter:
     A click on a KiCad pad (no point, no line there) picks the pad
     (outlined yellow): Pad, Pin name, Net (and KiCad's net when a local
     swap changed it), Class, Part, Layers, Size, X / Y; read-only.
+  - **Pad clearance** (`SandboxView.pad_clearances`): a dashed outline,
+    the pad grown by the clearance (`pad_path(p, grow)`: the corners round
+    by it, as KiCad measures; trapezoid / chamfered / custom: their box).
+    Shown for a picked pad (its own) and for the other nets' pads within
+    PAD_CLEAR_NEAR (0.5 mm, edge to edge) of a selected line's segment on a
+    layer the pad has (a draft segment: any), as drawn (meanders, rounded
+    corners), at max(pad, line's net class). Redrawn with the handles and
+    during a point drag. `Board.pad_clearance(p)`: the pad's `(clearance)`,
+    else its footprint's (live: `copper_clearance_override`, footprint
+    `overrides.copper_clearance`), else `Board.net_clearance` (the class's,
+    Default's, KiCad's 0.2), all at least `min_clearance` (the .kicad_pro's
+    Constraints; live reads the same file, the API has no call for it).
+    `.kicad_dru` rules are not read.
   - **Pads connected to nothing** in KiCad (no net, "unconnected-...", or
     the only pad of their net on the board) are drawn see-through
     (NC_OPACITY), their text too.
