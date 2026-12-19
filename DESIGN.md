@@ -204,7 +204,8 @@ Two parts, a splitter:
     shows the tuned length and the delta ("21.216  (+13.600 mm)"; several
     segments: "Length (sum)", their sum and what their meanders add);
     net length / by layer include it. Drawn as the meander polyline (track,
-    net line, pick highlight), picked anywhere within its band. It travels
+    net line, pick highlight), picked on its drawn line only (inside the
+    band, off the line, the click goes to whatever is there). It travels
     like the width: a new point gives both halves the meander, a removed
     point keeps the first's (else the second's), a segment move keeps it on
     the moved segment (the new short pieces at pads get none); undoable;

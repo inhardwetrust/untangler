@@ -80,7 +80,6 @@ OUTLINE_RGB = (208, 210, 205)           # the board outline (Edge.Cuts), KiCad's
 OUTLINE_PX = 1.5                        # its width on screen
 PICK_PX = 5                             # how close (pixels) a click must be to a line or a point
 HANDLE_PX = 4                           # half size of a point's square
-BAND_PICK_PX = 4                        # a click inside a meander's band: a hit, but weaker than one right on a line
 DRAG_PX = 3                             # a segment drag starts after this many pixels
 
 Z_COPPER_B, Z_COPPER_F, Z_VIA, Z_PAD, Z_LINE, Z_SELECTED, Z_HIGHLIGHT, Z_HANDLE, Z_LABEL = 1, 2, 3, 4, 5, 6, 7, 8, 9
@@ -155,20 +154,6 @@ def _seg_dist(px, py, x0, y0, x1, y1):
     L2 = dx * dx + dy * dy
     t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((px - x0) * dx + (py - y0) * dy) / L2))
     return math.hypot(px - x0 - t * dx, py - y0 - t * dy), t
-
-
-def _meander_pick(pos, p0, p1, drawn, half):
-    """Pixel distance for picking a meander: to its drawn polyline; a spot inside its band (between
-    the chord's ends, no round caps) counts as a weak hit, so a click right on a neighbour line wins."""
-    d = min(_seg_dist(pos.x(), pos.y(), *drawn[j], *drawn[j + 1])[0] for j in range(len(drawn) - 1))
-    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
-    L = math.hypot(dx, dy)
-    if L > 0:
-        along = ((pos.x() - p0[0]) * dx + (pos.y() - p0[1]) * dy) / L
-        across = abs((pos.x() - p0[0]) * dy - (pos.y() - p0[1]) * dx) / L
-        if 0 <= along <= L and across <= half:
-            d = min(d, BAND_PICK_PX)
-    return d
 
 
 class SandboxView(QGraphicsView):
@@ -849,9 +834,9 @@ class SandboxView(QGraphicsView):
                     continue
                 d, _ = _seg_dist(pos.x(), pos.y(), *pts[s], *pts[s + 1])
                 tuned = self.shapes.get((l.key, s))
-                if tuned and tuned.meander:             # a meander: on its drawn shape, or anywhere in its band
-                    d = _meander_pick(pos, pts[s], pts[s + 1], [self._px(*p) for p in tuned.pts],
-                                      tuned.params[0] / 2 * (1 + abs(tuned.params[5]) / 100) * m)
+                if tuned and tuned.meander:             # a meander: picked on its drawn shape only
+                    q = [self._px(*p) for p in tuned.pts]
+                    d = min(_seg_dist(pos.x(), pos.y(), *q[j], *q[j + 1])[0] for j in range(len(q) - 1))
                 if layers[s]:                           # a wide track: picked anywhere on it
                     d -= max(0.0, self.seg_width(l.net, widths[s]) * m / 2 - PICK_PX)
                 d -= 0.5 if l.net in self.selected else 0       # ties go to a selected net

@@ -111,7 +111,7 @@ P.widgets["tune_corner"].setValue(0); app.processEvents()
 # an old two-value meander reads as square
 s0 = Session(path="x"); s0.set_path("A", "B", [(1, 2)], [], [], [], [None, (1.0, 0.4)])
 check(s0.paths["A|B"][5] == [None, (1.0, 0.4, 0.0, 0.0)], "an old [a, s] meander: corner 0")
-# picked anywhere in its band
+# picked on its drawn line
 v.fit(); v.centerOn(200, 70); v.scale(6, 6); app.processEvents()
 v.set_selection([], []); app.processEvents()
 hit = v.line_at(v.mapFromScene(QPointF(200.2, 70.5)))
@@ -119,7 +119,11 @@ check(hit is not None and v.lines[hit[0]].net == "/DDR3_DQ8" and hit[1] == 1, "p
 
 # through a new point (both halves keep it), undo; a segment move keeps it on the moved one
 v.set_selection(["/DDR3_DQ8"], []); app.processEvents()
-QTest.mouseDClick(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(QPointF(200, 70))); app.processEvents()
+drawn = v.shapes[(key, 1)].pts
+mx, my = min(drawn, key=lambda p: abs(p[0] - 200) + abs(p[1] - 70) * 9)         # on the drawn meander, near the middle
+check(v.line_at(v.mapFromScene(QPointF(200, 70))) is None or v.line_at(v.mapFromScene(QPointF(200, 70)))[1] != 1,
+      "off its drawn line (inside the band): not the meander")
+QTest.mouseDClick(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(QPointF(mx, my))); app.processEvents()
 check(line().seg_tunes() == [None, (1.2, 0.4, 0.0, 0.0), (1.2, 0.4, 0.0, 0.0), None], f"a new point: both halves {line().seg_tunes()}")
 w.undo(); app.processEvents()
 check(line().seg_tunes() == [None, (1.2, 0.4, 0.0, 0.0), None], "undo")
